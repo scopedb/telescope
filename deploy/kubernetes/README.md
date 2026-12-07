@@ -13,7 +13,7 @@ kubectl --context "$KUBE_CONTEXT" cluster-info
 kubectl --context "$KUBE_CONTEXT" create namespace telescope --dry-run=client -o yaml | \
   kubectl --context "$KUBE_CONTEXT" apply -f -
 kubectl --context "$KUBE_CONTEXT" -n telescope create secret generic telescope-scopedb \
-  --from-literal=endpoint=https://<region>.scopedb.cloud \
+  --from-literal=endpoint=https://<region>.<provider>.scopedb.cloud \
   --from-literal=api-key=sk_... \
   --dry-run=client -o yaml | kubectl --context "$KUBE_CONTEXT" apply -f -
 kubectl --context "$KUBE_CONTEXT" apply -k deploy/kubernetes/local

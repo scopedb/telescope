@@ -44,7 +44,7 @@ mise run ci-runtime
 Use `mise run test` for a quick unit run. Integration-tagged files are compiled and checked by the standard checks; live ScopeDB tests require an explicit target:
 
 ```bash
-export TELESCOPE_SCOPEDB_INTEGRATION_ENDPOINT=https://example.scopedb.cloud
+export TELESCOPE_SCOPEDB_INTEGRATION_ENDPOINT=https://<region>.<provider>.scopedb.cloud
 export TELESCOPE_SCOPEDB_INTEGRATION_API_KEY=...
 mise run test-integration
 ```
