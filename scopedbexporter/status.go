@@ -24,9 +24,10 @@ import (
 )
 
 type StatusRegistry struct {
-	mu      sync.RWMutex
-	now     func() time.Time
-	signals map[string]SignalRuntimeStatus
+	mu       sync.RWMutex
+	now      func() time.Time
+	signals  map[string]SignalRuntimeStatus
+	children map[string]*StatusRegistry
 }
 
 type StatusSnapshot struct {
@@ -171,17 +172,130 @@ func (r *StatusRegistry) update(signal string, apply func(*SignalRuntimeStatus))
 	r.mu.Unlock()
 }
 
+func (r *StatusRegistry) forExporter(exporterID string) *StatusRegistry {
+	if r == nil {
+		return NewStatusRegistry()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.children == nil {
+		r.children = make(map[string]*StatusRegistry)
+	}
+	if child, ok := r.children[exporterID]; ok {
+		return child
+	}
+	child := &StatusRegistry{
+		now:     r.now,
+		signals: make(map[string]SignalRuntimeStatus, 3),
+	}
+	r.children[exporterID] = child
+	return child
+}
+
 func (r *StatusRegistry) Snapshot() StatusSnapshot {
 	snapshot := StatusSnapshot{Signals: make(map[string]SignalRuntimeStatus, 3)}
 	if r == nil {
 		return snapshot
 	}
+	entries := make(map[string][]SignalRuntimeStatus)
+	for signal, status := range r.clonedSignals() {
+		entries[signal] = append(entries[signal], status)
+	}
+	for _, child := range r.childRegistries() {
+		for signal, status := range child.clonedSignals() {
+			entries[signal] = append(entries[signal], status)
+		}
+	}
+	for signal, signalEntries := range entries {
+		snapshot.Signals[signal] = mergeSignalStatuses(signalEntries)
+	}
+	return snapshot
+}
+
+func (r *StatusRegistry) clonedSignals() map[string]SignalRuntimeStatus {
 	r.mu.RLock()
+	defer r.mu.RUnlock()
+	cloned := make(map[string]SignalRuntimeStatus, len(r.signals))
 	for signal, status := range r.signals {
 		status.LastProbeIDs = slices.Clone(status.LastProbeIDs)
 		status.InvalidItemsByReason = maps.Clone(status.InvalidItemsByReason)
-		snapshot.Signals[signal] = status
+		cloned[signal] = status
 	}
-	r.mu.RUnlock()
-	return snapshot
+	return cloned
+}
+
+func (r *StatusRegistry) childRegistries() []*StatusRegistry {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	children := make([]*StatusRegistry, 0, len(r.children))
+	for _, exporterID := range slices.Sorted(maps.Keys(r.children)) {
+		children = append(children, r.children[exporterID])
+	}
+	return children
+}
+
+func mergeSignalStatuses(entries []SignalRuntimeStatus) SignalRuntimeStatus {
+	merged := SignalRuntimeStatus{Signal: entries[0].Signal, Ready: true}
+	first := entries[0]
+	sameTable, sameQueue := true, true
+	var latestAttempt, latestFailure, latestProbe *SignalRuntimeStatus
+	for i := range entries {
+		entry := &entries[i]
+		if entry.Table != first.Table {
+			sameTable = false
+		}
+		if entry.QueueEnabled != first.QueueEnabled || entry.QueueCapacity != first.QueueCapacity || entry.QueueUnit != first.QueueUnit {
+			sameQueue = false
+		}
+		merged.Ready = merged.Ready && entry.Ready
+		merged.DestinationVerified = merged.DestinationVerified || entry.DestinationVerified
+		merged.ConfirmedWrittenRecords += entry.ConfirmedWrittenRecords
+		merged.AmbiguousRecords += entry.AmbiguousRecords
+		merged.AmbiguousReplayAttempts += entry.AmbiguousReplayAttempts
+		merged.AmbiguousReplayedRecords += entry.AmbiguousReplayedRecords
+		merged.PermanentFailedRecords += entry.PermanentFailedRecords
+		merged.RetryExhaustedRecords += entry.RetryExhaustedRecords
+		merged.EnqueueFailedRecords += entry.EnqueueFailedRecords
+		if entry.LastWriteSuccess.After(merged.LastWriteSuccess) {
+			merged.LastWriteSuccess = entry.LastWriteSuccess
+		}
+		if latestAttempt == nil || entry.LastWriteAttempt.After(latestAttempt.LastWriteAttempt) {
+			latestAttempt = entry
+		}
+		if latestFailure == nil || entry.LastWriteFailure.After(latestFailure.LastWriteFailure) {
+			latestFailure = entry
+		}
+		if latestProbe == nil || entry.LastProbeSuccess.After(latestProbe.LastProbeSuccess) {
+			latestProbe = entry
+		}
+		if entry.InvalidItemsByReason != nil {
+			if merged.InvalidItemsByReason == nil {
+				merged.InvalidItemsByReason = make(map[string]uint64, len(entry.InvalidItemsByReason))
+			}
+			for reason, count := range entry.InvalidItemsByReason {
+				merged.InvalidItemsByReason[reason] += count
+			}
+		}
+	}
+	if sameTable {
+		merged.Table = first.Table
+	}
+	if sameQueue {
+		merged.QueueEnabled = first.QueueEnabled
+		merged.QueueCapacity = first.QueueCapacity
+		merged.QueueUnit = first.QueueUnit
+	}
+	if latestAttempt != nil {
+		merged.LastWriteAttempt = latestAttempt.LastWriteAttempt
+		merged.LastWriteDuration = latestAttempt.LastWriteDuration
+	}
+	if latestFailure != nil {
+		merged.LastWriteFailure = latestFailure.LastWriteFailure
+		merged.LastError = latestFailure.LastError
+	}
+	if latestProbe != nil {
+		merged.LastProbeSuccess = latestProbe.LastProbeSuccess
+		merged.LastProbeIDs = latestProbe.LastProbeIDs
+	}
+	return merged
 }

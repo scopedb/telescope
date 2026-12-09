@@ -23,8 +23,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/exporter/exporterhelper"
+	"go.opentelemetry.io/collector/exporter/exportertest"
 )
 
 func TestStatusRegistryTracksLifecycleAndWrites(t *testing.T) {
@@ -104,4 +106,65 @@ func TestStatusRegistryReconfigurePreservesRuntimeState(t *testing.T) {
 	assert.True(t, status.Ready)
 	assert.Equal(t, uint64(3), status.ConfirmedWrittenRecords)
 	assert.Equal(t, []string{"probe-1"}, status.LastProbeIDs)
+}
+
+func TestStatusRegistryIsolatesExportersAndMergesSnapshot(t *testing.T) {
+	registry := NewStatusRegistry()
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	registry.now = func() time.Time { return now }
+
+	cfgA := validTestConfig()
+	cfgA.Tables.Metrics = "a.metrics"
+	cfgB := validTestConfig()
+	cfgB.Tables.Metrics = "b.metrics"
+
+	statusA := registry.forExporter("scopedb/metrics-a")
+	statusB := registry.forExporter("scopedb/metrics-b")
+	statusA.configure(signalMetrics, cfgA)
+	statusB.configure(signalMetrics, cfgB)
+	statusA.recordWrite(signalMetrics, 5, now, nil, false)
+	statusB.recordWrite(signalMetrics, 7, now, nil, false)
+
+	assert.Equal(t, "a.metrics", statusA.Snapshot().Signals[signalMetrics].Table)
+	assert.Equal(t, uint64(5), statusA.Snapshot().Signals[signalMetrics].ConfirmedWrittenRecords)
+	assert.Equal(t, "b.metrics", statusB.Snapshot().Signals[signalMetrics].Table)
+	assert.Equal(t, uint64(7), statusB.Snapshot().Signals[signalMetrics].ConfirmedWrittenRecords)
+
+	merged := registry.Snapshot().Signals[signalMetrics]
+	assert.Equal(t, uint64(12), merged.ConfirmedWrittenRecords)
+	assert.Empty(t, merged.Table)
+
+	statusA.configure(signalLogs, cfgA)
+	statusB.configure(signalLogs, cfgB)
+	statusA.recordWrite(signalLogs, 2, now, nil, false)
+	statusB.recordWrite(signalLogs, 3, now, nil, false)
+	mergedLogs := registry.Snapshot().Signals[signalLogs]
+	assert.Equal(t, "test.logs", mergedLogs.Table)
+	assert.Equal(t, uint64(5), mergedLogs.ConfirmedWrittenRecords)
+}
+
+func TestFactoryIsolatesStatusPerExporterComponent(t *testing.T) {
+	statuses := NewStatusRegistry()
+	factory := NewFactoryWithRegistries(statuses, nil)
+	create := func(name string, table string) *capturingLogsExporter {
+		cfg := validTestConfig()
+		cfg.Tables.Logs = table
+		settings := exportertest.NewNopSettings(typeStr)
+		settings.ID = component.NewIDWithName(typeStr, name)
+		created, err := factory.CreateLogs(t.Context(), settings, cfg)
+		require.NoError(t, err)
+		return created.(*capturingLogsExporter)
+	}
+
+	first := create("logs-a", "a.logs")
+	second := create("logs-b", "b.logs")
+	now := time.Now()
+	first.exp.statuses.recordWrite(signalLogs, 5, now, nil, false)
+	second.exp.statuses.recordWrite(signalLogs, 7, now, nil, false)
+
+	assert.Equal(t, "a.logs", first.exp.statuses.Snapshot().Signals[signalLogs].Table)
+	assert.Equal(t, uint64(5), first.exp.statuses.Snapshot().Signals[signalLogs].ConfirmedWrittenRecords)
+	assert.Equal(t, "b.logs", second.exp.statuses.Snapshot().Signals[signalLogs].Table)
+	assert.Equal(t, uint64(7), second.exp.statuses.Snapshot().Signals[signalLogs].ConfirmedWrittenRecords)
+	assert.Equal(t, uint64(12), statuses.Snapshot().Signals[signalLogs].ConfirmedWrittenRecords)
 }

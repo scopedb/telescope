@@ -8,6 +8,11 @@ All notable changes to this project will be documented in this file.
 
 * Custom Go builds now require Go 1.27.4 or later. Update the OpenTelemetry Go modules to v1.47.0 and `github.com/klauspost/compress` to v1.20.2 to clear the vulnerabilities reported by `govulncheck` (GO-2026-6975, GO-2026-6974, GO-2026-6865, GO-2026-6859).
 
+### Bug fixes
+
+* Isolate delivery status per named `scopedb` exporter component so multiple exporters for the same signal no longer share written, dropped, or invalid counters and table attribution; the registry snapshot merges components by signal.
+* Document in the [v0.2 migration guide](docs/migration-v0.2.md) that `sending_queue.queue_size` defaults to bytes in v0.3 and later instead of the v0.2 request count, and that `sizer: requests` preserves the old meaning.
+
 ## v0.4.0 (2026-11-03)
 
 ### Breaking changes

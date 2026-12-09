@@ -52,6 +52,8 @@ func newDBExporter(cfg *Config, set exporter.Settings, signal string, statuses *
 	if statuses == nil {
 		statuses = NewStatusRegistry()
 	}
+	exporterID := set.ID.String()
+	statuses = statuses.forExporter(exporterID)
 	statuses.configure(signal, cfg)
 
 	exp := &dbExporter{
@@ -62,11 +64,11 @@ func newDBExporter(cfg *Config, set exporter.Settings, signal string, statuses *
 		logger:       set.Logger.Named("scopedbexporter"),
 		signal:       signal,
 		statuses:     statuses,
+		exporterID:   exporterID,
 	}
 	if set.MeterProvider != nil {
 		exp.meter = set.MeterProvider.Meter("github.com/scopedb/telescope/scopedbexporter")
 	}
-	exp.exporterID = set.ID.String()
 	return exp, nil
 }
 

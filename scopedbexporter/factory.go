@@ -39,9 +39,10 @@ func NewFactory() exporter.Factory {
 }
 
 // NewFactoryWithRegistries exposes delivery status and bounded captures through
-// caller-owned registries. Use a separate pair for each named exporter component;
-// its logs, traces, and metrics pipelines share that pair. A nil status registry
-// keeps status private to each instance; a nil capture registry disables capture.
+// caller-owned registries. Each named exporter component gets status isolated
+// from other components and shared by its logs, traces, and metrics pipelines;
+// Snapshot on the passed registry merges all components by signal. A nil status
+// registry keeps status private to each instance; a nil capture registry disables capture.
 func NewFactoryWithRegistries(statuses *StatusRegistry, captures *CaptureRegistry) exporter.Factory {
 	return exporter.NewFactory(
 		typeStr,
