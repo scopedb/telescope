@@ -23,10 +23,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/exporter/exporterhelper"
-	"go.opentelemetry.io/collector/exporter/exportertest"
 )
 
 func TestStatusRegistryTracksLifecycleAndWrites(t *testing.T) {
@@ -143,28 +141,63 @@ func TestStatusRegistryIsolatesExportersAndMergesSnapshot(t *testing.T) {
 	assert.Equal(t, uint64(5), mergedLogs.ConfirmedWrittenRecords)
 }
 
-func TestFactoryIsolatesStatusPerExporterComponent(t *testing.T) {
-	statuses := NewStatusRegistry()
-	factory := NewFactoryWithRegistries(statuses, nil)
-	create := func(name string, table string) *capturingLogsExporter {
-		cfg := validTestConfig()
-		cfg.Tables.Logs = table
-		settings := exportertest.NewNopSettings(typeStr)
-		settings.ID = component.NewIDWithName(typeStr, name)
-		created, err := factory.CreateLogs(t.Context(), settings, cfg)
-		require.NoError(t, err)
-		return created.(*capturingLogsExporter)
+func TestMergeSignalStatusesBoundaries(t *testing.T) {
+	failedAt := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	recoveredAt := failedAt.Add(time.Second)
+	recovered := SignalRuntimeStatus{
+		Signal:                  signalMetrics,
+		Table:                   "a.metrics",
+		Ready:                   true,
+		DestinationVerified:     true,
+		QueueEnabled:            true,
+		QueueCapacity:           100,
+		QueueUnit:               "bytes",
+		LastWriteFailure:        recoveredAt,
+		ConfirmedWrittenRecords: 2,
+		InvalidItemsByReason:    map[string]uint64{"unsupported": 1},
+	}
+	broken := SignalRuntimeStatus{
+		Signal:                  signalMetrics,
+		Table:                   "b.metrics",
+		Ready:                   false,
+		DestinationVerified:     false,
+		QueueEnabled:            true,
+		QueueCapacity:           200,
+		QueueUnit:               "bytes",
+		LastWriteFailure:        failedAt,
+		LastError:               "errB",
+		ConfirmedWrittenRecords: 3,
+		InvalidItemsByReason:    map[string]uint64{"unsupported": 2, "other": 1},
 	}
 
-	first := create("logs-a", "a.logs")
-	second := create("logs-b", "b.logs")
-	now := time.Now()
-	first.exp.statuses.recordWrite(signalLogs, 5, now, nil, false)
-	second.exp.statuses.recordWrite(signalLogs, 7, now, nil, false)
+	merged := mergeSignalStatuses([]SignalRuntimeStatus{recovered, broken})
+	assert.Equal(t, "errB", merged.LastError)
+	assert.Equal(t, recoveredAt, merged.LastWriteFailure)
+	assert.False(t, merged.DestinationVerified)
+	assert.False(t, merged.Ready)
+	assert.Empty(t, merged.Table)
+	assert.True(t, merged.QueueEnabled)
+	assert.Equal(t, int64(300), merged.QueueCapacity)
+	assert.Equal(t, "bytes", merged.QueueUnit)
+	assert.Equal(t, uint64(5), merged.ConfirmedWrittenRecords)
+	assert.Equal(t, map[string]uint64{"unsupported": 3, "other": 1}, merged.InvalidItemsByReason)
 
-	assert.Equal(t, "a.logs", first.exp.statuses.Snapshot().Signals[signalLogs].Table)
-	assert.Equal(t, uint64(5), first.exp.statuses.Snapshot().Signals[signalLogs].ConfirmedWrittenRecords)
-	assert.Equal(t, "b.logs", second.exp.statuses.Snapshot().Signals[signalLogs].Table)
-	assert.Equal(t, uint64(7), second.exp.statuses.Snapshot().Signals[signalLogs].ConfirmedWrittenRecords)
-	assert.Equal(t, uint64(12), statuses.Snapshot().Signals[signalLogs].ConfirmedWrittenRecords)
+	mixedUnits := mergeSignalStatuses([]SignalRuntimeStatus{
+		{Signal: signalMetrics, QueueEnabled: true, QueueCapacity: 100, QueueUnit: "bytes"},
+		{Signal: signalMetrics, QueueEnabled: true, QueueCapacity: 50, QueueUnit: "requests"},
+	})
+	assert.True(t, mixedUnits.QueueEnabled)
+	assert.Zero(t, mixedUnits.QueueCapacity)
+	assert.Empty(t, mixedUnits.QueueUnit)
+
+	oneQueue := mergeSignalStatuses([]SignalRuntimeStatus{
+		{Signal: signalMetrics, QueueEnabled: true, QueueCapacity: 100, QueueUnit: "bytes"},
+		{Signal: signalMetrics},
+	})
+	assert.True(t, oneQueue.QueueEnabled)
+	assert.Equal(t, int64(100), oneQueue.QueueCapacity)
+	assert.Equal(t, "bytes", oneQueue.QueueUnit)
+
+	single := SignalRuntimeStatus{Signal: signalLogs, Table: "only.logs", LastError: "boom"}
+	assert.Equal(t, single, mergeSignalStatuses([]SignalRuntimeStatus{single}))
 }

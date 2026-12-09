@@ -49,11 +49,12 @@ func newDBExporter(cfg *Config, set exporter.Settings, signal string, statuses *
 	if err != nil {
 		return nil, err
 	}
+	exporterID := set.ID.String()
 	if statuses == nil {
 		statuses = NewStatusRegistry()
+	} else {
+		statuses = statuses.forExporter(exporterID)
 	}
-	exporterID := set.ID.String()
-	statuses = statuses.forExporter(exporterID)
 	statuses.configure(signal, cfg)
 
 	exp := &dbExporter{

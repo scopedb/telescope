@@ -11,7 +11,6 @@ All notable changes to this project will be documented in this file.
 ### Bug fixes
 
 * Isolate delivery status per named `scopedb` exporter component so multiple exporters for the same signal no longer share written, dropped, or invalid counters and table attribution; the registry snapshot merges components by signal.
-* Document in the [v0.2 migration guide](docs/migration-v0.2.md) that `sending_queue.queue_size` defaults to bytes in v0.3 and later instead of the v0.2 request count, and that `sizer: requests` preserves the old meaning.
 
 ## v0.4.0 (2026-11-03)
 

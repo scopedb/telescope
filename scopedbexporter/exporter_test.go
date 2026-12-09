@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/exporter"
@@ -38,6 +39,9 @@ import (
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/plog/plogotlp"
 	"go.opentelemetry.io/collector/pdata/pmetric"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 func TestExporterConsumesLogsThroughAppend(t *testing.T) {
@@ -318,4 +322,95 @@ func TestExporterIsolatesUnencodableRecords(t *testing.T) {
 	s := statuses.Snapshot().Signals[signalLogs]
 	require.Equal(t, uint64(2), s.ConfirmedWrittenRecords)
 	require.Equal(t, uint64(1), s.InvalidItemsByReason[mappingReasonEncodingFailed])
+}
+
+func TestNamedMetricsExportersReportIsolatedDeliveryMetrics(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { require.NoError(t, provider.Shutdown(context.Background())) })
+
+	statuses := NewStatusRegistry()
+	factory := NewFactoryWithRegistries(statuses, nil)
+	create := func(name, table string, validPoints, invalidMetrics int) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodGet:
+				writeTableDescription(t, w, "vendor_otel_metrics_test", []string{"value"})
+			case http.MethodPost:
+				body, err := decodeSDKRequestBody(r)
+				require.NoError(t, err)
+				writeAppendCommitted(t, w, int64(len(bytes.Split(bytes.TrimSpace(body), []byte{'\n'}))))
+			default:
+				t.Fatalf("unexpected method %s", r.Method)
+			}
+		}))
+		t.Cleanup(server.Close)
+
+		cfg := testExporterConfig(server.URL)
+		cfg.Tables.Metrics = table
+		cfg.Mappings.Metrics = shorthandMapping(map[string]string{"value": "metric.name"})
+		settings := exportertest.NewNopSettings(typeStr)
+		settings.ID = component.NewIDWithName(typeStr, name)
+		settings.MeterProvider = provider
+		exp, err := factory.CreateMetrics(context.Background(), settings, cfg)
+		require.NoError(t, err)
+		require.NoError(t, exp.Start(context.Background(), componenttest.NewNopHost()))
+		t.Cleanup(func() { require.NoError(t, exp.Shutdown(context.Background())) })
+
+		metrics := pmetric.NewMetrics()
+		slice := metrics.ResourceMetrics().AppendEmpty().ScopeMetrics().AppendEmpty().Metrics()
+		valid := slice.AppendEmpty()
+		valid.SetName("valid.metric")
+		points := valid.SetEmptyGauge().DataPoints()
+		for range validPoints {
+			points.AppendEmpty().SetIntValue(1)
+		}
+		for range invalidMetrics {
+			invalid := slice.AppendEmpty()
+			invalid.SetName("invalid.metric")
+			invalid.SetEmptyGauge().DataPoints().AppendEmpty()
+		}
+		require.NoError(t, exp.ConsumeMetrics(context.Background(), metrics))
+	}
+	create("metrics-a", "a.metrics", 2, 1)
+	create("metrics-b", "b.metrics", 1, 2)
+
+	var collected metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &collected))
+	series := make(map[string]int64)
+	record := func(name string, attrs attribute.Set, value int64) {
+		label := func(key string) string {
+			if v, ok := attrs.Value(attribute.Key(key)); ok {
+				return v.AsString()
+			}
+			return ""
+		}
+		series[name+"|"+label("exporter")+"|"+label("table")+"|"+label("reason")] = value
+	}
+	for _, scope := range collected.ScopeMetrics {
+		for _, metric := range scope.Metrics {
+			switch data := metric.Data.(type) {
+			case metricdata.Sum[int64]:
+				for _, point := range data.DataPoints {
+					record(metric.Name, point.Attributes, point.Value)
+				}
+			case metricdata.Gauge[int64]:
+				for _, point := range data.DataPoints {
+					record(metric.Name, point.Attributes, point.Value)
+				}
+			}
+		}
+	}
+
+	assert.Equal(t, int64(2), series["telescope_ingestion_written_total|scopedb/metrics-a|a.metrics|"])
+	assert.Equal(t, int64(1), series["telescope_ingestion_written_total|scopedb/metrics-b|b.metrics|"])
+	assert.Equal(t, int64(1), series["telescope_ingestion_invalid_items_total|scopedb/metrics-a|a.metrics|"+mappingReasonUnsupportedNumberValueType])
+	assert.Equal(t, int64(2), series["telescope_ingestion_invalid_items_total|scopedb/metrics-b|b.metrics|"+mappingReasonUnsupportedNumberValueType])
+	assert.Equal(t, int64(1), series["telescope_ingestion_dropped_total|scopedb/metrics-a|a.metrics|permanent_failed"])
+	assert.Equal(t, int64(2), series["telescope_ingestion_dropped_total|scopedb/metrics-b|b.metrics|permanent_failed"])
+
+	merged := statuses.Snapshot().Signals[signalMetrics]
+	assert.Equal(t, uint64(3), merged.ConfirmedWrittenRecords)
+	assert.Equal(t, uint64(3), merged.InvalidItemsByReason[mappingReasonUnsupportedNumberValueType])
+	assert.Empty(t, merged.Table)
 }

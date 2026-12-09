@@ -235,20 +235,33 @@ func (r *StatusRegistry) childRegistries() []*StatusRegistry {
 }
 
 func mergeSignalStatuses(entries []SignalRuntimeStatus) SignalRuntimeStatus {
-	merged := SignalRuntimeStatus{Signal: entries[0].Signal, Ready: true}
+	if len(entries) == 1 {
+		return entries[0]
+	}
+	merged := SignalRuntimeStatus{Signal: entries[0].Signal, Ready: true, DestinationVerified: true}
 	first := entries[0]
-	sameTable, sameQueue := true, true
-	var latestAttempt, latestFailure, latestProbe *SignalRuntimeStatus
+	sameTable := true
+	queueUnit := ""
+	queueSeen := false
+	queueUnitsAgree := true
+	var latestAttempt, latestProbe, activeError *SignalRuntimeStatus
 	for i := range entries {
 		entry := &entries[i]
 		if entry.Table != first.Table {
 			sameTable = false
 		}
-		if entry.QueueEnabled != first.QueueEnabled || entry.QueueCapacity != first.QueueCapacity || entry.QueueUnit != first.QueueUnit {
-			sameQueue = false
+		if entry.QueueEnabled {
+			if !queueSeen {
+				queueUnit = entry.QueueUnit
+				queueSeen = true
+			} else if entry.QueueUnit != queueUnit {
+				queueUnitsAgree = false
+			}
+			merged.QueueEnabled = true
+			merged.QueueCapacity += entry.QueueCapacity
 		}
 		merged.Ready = merged.Ready && entry.Ready
-		merged.DestinationVerified = merged.DestinationVerified || entry.DestinationVerified
+		merged.DestinationVerified = merged.DestinationVerified && entry.DestinationVerified
 		merged.ConfirmedWrittenRecords += entry.ConfirmedWrittenRecords
 		merged.AmbiguousRecords += entry.AmbiguousRecords
 		merged.AmbiguousReplayAttempts += entry.AmbiguousReplayAttempts
@@ -262,8 +275,11 @@ func mergeSignalStatuses(entries []SignalRuntimeStatus) SignalRuntimeStatus {
 		if latestAttempt == nil || entry.LastWriteAttempt.After(latestAttempt.LastWriteAttempt) {
 			latestAttempt = entry
 		}
-		if latestFailure == nil || entry.LastWriteFailure.After(latestFailure.LastWriteFailure) {
-			latestFailure = entry
+		if entry.LastWriteFailure.After(merged.LastWriteFailure) {
+			merged.LastWriteFailure = entry.LastWriteFailure
+		}
+		if entry.LastError != "" && (activeError == nil || entry.LastWriteFailure.After(activeError.LastWriteFailure)) {
+			activeError = entry
 		}
 		if latestProbe == nil || entry.LastProbeSuccess.After(latestProbe.LastProbeSuccess) {
 			latestProbe = entry
@@ -280,18 +296,18 @@ func mergeSignalStatuses(entries []SignalRuntimeStatus) SignalRuntimeStatus {
 	if sameTable {
 		merged.Table = first.Table
 	}
-	if sameQueue {
-		merged.QueueEnabled = first.QueueEnabled
-		merged.QueueCapacity = first.QueueCapacity
-		merged.QueueUnit = first.QueueUnit
+	if queueSeen && queueUnitsAgree {
+		merged.QueueUnit = queueUnit
+	} else if queueSeen {
+		merged.QueueCapacity = 0
+		merged.QueueUnit = ""
 	}
 	if latestAttempt != nil {
 		merged.LastWriteAttempt = latestAttempt.LastWriteAttempt
 		merged.LastWriteDuration = latestAttempt.LastWriteDuration
 	}
-	if latestFailure != nil {
-		merged.LastWriteFailure = latestFailure.LastWriteFailure
-		merged.LastError = latestFailure.LastError
+	if activeError != nil {
+		merged.LastError = activeError.LastError
 	}
 	if latestProbe != nil {
 		merged.LastProbeSuccess = latestProbe.LastProbeSuccess
