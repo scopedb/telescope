@@ -1,6 +1,6 @@
 # Upgrade from v0.3 to v0.4
 
-Telescope v0.4 uses ScopeDB Go SDK v0.8.0 and a batch-oriented delivery model. Upgrade custom Go builds to Go 1.27.3 or later. Review delivery policy and update configuration, status clients, dashboards, and alerts together.
+Telescope v0.4 uses ScopeDB Go SDK v0.8.0 and a batch-oriented delivery model. Upgrade custom Go builds to Go 1.27.4 or later. Review delivery policy and update configuration, status clients, dashboards, and alerts together.
 
 ## Configuration and terminology
 
