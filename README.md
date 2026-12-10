@@ -12,10 +12,10 @@ Telescope is an OpenTelemetry Collector distribution for sending logs, traces, a
 
 ## Try it
 
-Download a binary archive from the [v0.4.0 release](https://github.com/scopedb/telescope/releases/tag/v0.4.0), or build from source with [mise](https://mise.jdx.dev/). Previewing the bundled trace needs no ScopeDB connection:
+Download a binary archive from the [v0.4.1 release](https://github.com/scopedb/telescope/releases/tag/v0.4.1), or build from source with [mise](https://mise.jdx.dev/). Previewing the bundled trace needs no ScopeDB connection:
 
 ```bash
-git clone --branch v0.4.0 --depth 1 https://github.com/scopedb/telescope.git
+git clone --branch v0.4.1 --depth 1 https://github.com/scopedb/telescope.git
 cd telescope
 mise install
 mise run build
