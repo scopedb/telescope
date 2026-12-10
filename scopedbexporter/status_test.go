@@ -118,6 +118,7 @@ func TestStatusRegistryIsolatesExportersAndMergesSnapshot(t *testing.T) {
 
 	statusA := registry.forExporter("scopedb/metrics-a")
 	statusB := registry.forExporter("scopedb/metrics-b")
+	assert.Same(t, statusA, registry.forExporter("scopedb/metrics-a"))
 	statusA.configure(signalMetrics, cfgA)
 	statusB.configure(signalMetrics, cfgB)
 	statusA.recordWrite(signalMetrics, 5, now, nil, false)
@@ -145,34 +146,61 @@ func TestMergeSignalStatusesBoundaries(t *testing.T) {
 	failedAt := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	recoveredAt := failedAt.Add(time.Second)
 	recovered := SignalRuntimeStatus{
-		Signal:                  signalMetrics,
-		Table:                   "a.metrics",
-		Ready:                   true,
-		DestinationVerified:     true,
-		QueueEnabled:            true,
-		QueueCapacity:           100,
-		QueueUnit:               "bytes",
-		LastWriteFailure:        recoveredAt,
-		ConfirmedWrittenRecords: 2,
-		InvalidItemsByReason:    map[string]uint64{"unsupported": 1},
+		Signal:                   signalMetrics,
+		Table:                    "a.metrics",
+		Ready:                    true,
+		DestinationVerified:      true,
+		QueueEnabled:             true,
+		QueueCapacity:            100,
+		QueueUnit:                "bytes",
+		LastWriteAttempt:         recoveredAt,
+		LastWriteDuration:        10 * time.Millisecond,
+		LastWriteSuccess:         recoveredAt,
+		LastWriteFailure:         recoveredAt,
+		LastProbeSuccess:         failedAt,
+		LastProbeIDs:             []string{"probe-a"},
+		ConfirmedWrittenRecords:  2,
+		AmbiguousRecords:         2,
+		AmbiguousReplayAttempts:  1,
+		AmbiguousReplayedRecords: 6,
+		PermanentFailedRecords:   0,
+		RetryExhaustedRecords:    8,
+		EnqueueFailedRecords:     10,
+		InvalidItemsByReason:     map[string]uint64{"unsupported": 1},
 	}
 	broken := SignalRuntimeStatus{
-		Signal:                  signalMetrics,
-		Table:                   "b.metrics",
-		Ready:                   false,
-		DestinationVerified:     false,
-		QueueEnabled:            true,
-		QueueCapacity:           200,
-		QueueUnit:               "bytes",
-		LastWriteFailure:        failedAt,
-		LastError:               "errB",
-		ConfirmedWrittenRecords: 3,
-		InvalidItemsByReason:    map[string]uint64{"unsupported": 2, "other": 1},
+		Signal:                   signalMetrics,
+		Table:                    "b.metrics",
+		Ready:                    false,
+		DestinationVerified:      false,
+		QueueEnabled:             true,
+		QueueCapacity:            200,
+		QueueUnit:                "bytes",
+		LastWriteAttempt:         failedAt,
+		LastWriteDuration:        20 * time.Millisecond,
+		LastWriteSuccess:         failedAt,
+		LastWriteFailure:         failedAt,
+		LastError:                "errB",
+		LastProbeSuccess:         recoveredAt.Add(time.Second),
+		LastProbeIDs:             []string{"probe-b"},
+		ConfirmedWrittenRecords:  3,
+		AmbiguousRecords:         3,
+		AmbiguousReplayAttempts:  4,
+		AmbiguousReplayedRecords: 7,
+		PermanentFailedRecords:   12,
+		RetryExhaustedRecords:    9,
+		EnqueueFailedRecords:     11,
+		InvalidItemsByReason:     map[string]uint64{"unsupported": 2, "other": 1},
 	}
 
 	merged := mergeSignalStatuses([]SignalRuntimeStatus{recovered, broken})
 	assert.Equal(t, "errB", merged.LastError)
 	assert.Equal(t, recoveredAt, merged.LastWriteFailure)
+	assert.Equal(t, recoveredAt, merged.LastWriteSuccess)
+	assert.Equal(t, recoveredAt, merged.LastWriteAttempt)
+	assert.Equal(t, 10*time.Millisecond, merged.LastWriteDuration)
+	assert.Equal(t, recoveredAt.Add(time.Second), merged.LastProbeSuccess)
+	assert.Equal(t, []string{"probe-b"}, merged.LastProbeIDs)
 	assert.False(t, merged.DestinationVerified)
 	assert.False(t, merged.Ready)
 	assert.Empty(t, merged.Table)
@@ -180,6 +208,12 @@ func TestMergeSignalStatusesBoundaries(t *testing.T) {
 	assert.Equal(t, int64(300), merged.QueueCapacity)
 	assert.Equal(t, "bytes", merged.QueueUnit)
 	assert.Equal(t, uint64(5), merged.ConfirmedWrittenRecords)
+	assert.Equal(t, uint64(5), merged.AmbiguousRecords)
+	assert.Equal(t, uint64(5), merged.AmbiguousReplayAttempts)
+	assert.Equal(t, uint64(13), merged.AmbiguousReplayedRecords)
+	assert.Equal(t, uint64(12), merged.PermanentFailedRecords)
+	assert.Equal(t, uint64(17), merged.RetryExhaustedRecords)
+	assert.Equal(t, uint64(21), merged.EnqueueFailedRecords)
 	assert.Equal(t, map[string]uint64{"unsupported": 3, "other": 1}, merged.InvalidItemsByReason)
 
 	mixedUnits := mergeSignalStatuses([]SignalRuntimeStatus{
