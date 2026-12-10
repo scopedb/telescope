@@ -173,9 +173,6 @@ func (r *StatusRegistry) update(signal string, apply func(*SignalRuntimeStatus))
 }
 
 func (r *StatusRegistry) forExporter(exporterID string) *StatusRegistry {
-	if r == nil {
-		return NewStatusRegistry()
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.children == nil {
