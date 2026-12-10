@@ -38,4 +38,6 @@ Use the [runtime configuration reference](deployment.md#configuration-and-capaci
 
 Size queues from measured serialized OTLP bytes per second and the expected outage. Account for all consumers and replicas sharing the workspace request quota; `Retry-After` is not a cluster-wide rate limiter. See [delivery semantics](exporter.md#append-and-retry-semantics) for ambiguous outcomes and crash replay.
 
+v0.3 changed the `sending_queue` size unit. In v0.2, `queue_size` counted requests; in v0.3 and later the default sizer is bytes, so a v0.2 `queue_size: 1000` carried over without an explicit `sizer` now means 1000 bytes and rejects nearly every batch with `element size too large`. Set `sizer: requests` to keep the request-count meaning, or convert the value to bytes from the measured serialized OTLP size.
+
 Startup no longer contacts ScopeDB. Readiness requires running receivers and available internal telemetry; destination health is reported separately. Verify cold start, recovery with a non-empty queue, and termination grace periods in the target deployment before switching traffic.
