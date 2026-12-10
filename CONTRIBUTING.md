@@ -53,7 +53,7 @@ Use a non-production workspace. The tests create uniquely named temporary tables
 
 ## Build and release
 
-`mise run build` produces `bin/telescope`. `VERSION=v0.4.0 mise run artifacts` builds macOS arm64 and Linux amd64/arm64 archives plus `dist/SHA256SUMS`; it does not publish them. Task settings are environment variables: use `PLATFORMS` to restrict a local build and `DIST_DIR` to choose its output directory. Without `VERSION`, builds use `git describe --tags --always`.
+`mise run build` produces `bin/telescope`. `VERSION=v0.4.1 mise run artifacts` builds macOS arm64 and Linux amd64/arm64 archives plus `dist/SHA256SUMS`; it does not publish them. Task settings are environment variables: use `PLATFORMS` to restrict a local build and `DIST_DIR` to choose its output directory. Without `VERSION`, builds use `git describe --tags --always`.
 
 Pull requests run Go and runtime checks. Changes to release inputs also run the multi-platform image dry run. The release workflow publishes only on version tags; manual dispatch validates builds without publishing.
 
