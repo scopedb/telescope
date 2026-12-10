@@ -25,9 +25,9 @@ import (
 )
 
 type StatusRegistry struct {
-	mu    sync.RWMutex
-	now   func() time.Time
-	cells map[exporterSignalKey]*signalStatus
+	mu       sync.RWMutex
+	now      func() time.Time
+	statuses map[exporterSignalKey]*mutableSignalStatus
 }
 
 type exporterSignalKey struct {
@@ -35,10 +35,13 @@ type exporterSignalKey struct {
 	signal     string
 }
 
-type signalStatus struct {
-	mu     sync.RWMutex
-	now    func() time.Time
-	status SignalRuntimeStatus
+// mutableSignalStatus is the live, locked counterpart of SignalRuntimeStatus:
+// exporters mutate the embedded value in place, while Snapshot exposes copies
+// of it without the lock or clock.
+type mutableSignalStatus struct {
+	mu  sync.RWMutex
+	now func() time.Time
+	SignalRuntimeStatus
 }
 
 type StatusSnapshot struct {
@@ -72,28 +75,28 @@ type SignalRuntimeStatus struct {
 
 func NewStatusRegistry() *StatusRegistry {
 	return &StatusRegistry{
-		now:   func() time.Time { return time.Now().UTC() },
-		cells: make(map[exporterSignalKey]*signalStatus),
+		now:      func() time.Time { return time.Now().UTC() },
+		statuses: make(map[exporterSignalKey]*mutableSignalStatus),
 	}
 }
 
-func newSignalStatus(signal string, now func() time.Time) *signalStatus {
-	return &signalStatus{
-		now:    now,
-		status: SignalRuntimeStatus{Signal: signal},
+func newMutableSignalStatus(signal string, now func() time.Time) *mutableSignalStatus {
+	return &mutableSignalStatus{
+		now:                 now,
+		SignalRuntimeStatus: SignalRuntimeStatus{Signal: signal},
 	}
 }
 
-func (r *StatusRegistry) forExporter(exporterID, signal string) *signalStatus {
+func (r *StatusRegistry) forExporter(exporterID, signal string) *mutableSignalStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := exporterSignalKey{exporterID: exporterID, signal: signal}
-	if cell, ok := r.cells[key]; ok {
-		return cell
+	if status, ok := r.statuses[key]; ok {
+		return status
 	}
-	cell := newSignalStatus(signal, r.now)
-	r.cells[key] = cell
-	return cell
+	status := newMutableSignalStatus(signal, r.now)
+	r.statuses[key] = status
+	return status
 }
 
 func (r *StatusRegistry) Snapshot() StatusSnapshot {
@@ -102,21 +105,21 @@ func (r *StatusRegistry) Snapshot() StatusSnapshot {
 		return snapshot
 	}
 	r.mu.RLock()
-	keys := slices.SortedFunc(maps.Keys(r.cells), func(a, b exporterSignalKey) int {
+	keys := slices.SortedFunc(maps.Keys(r.statuses), func(a, b exporterSignalKey) int {
 		if byExporter := strings.Compare(a.exporterID, b.exporterID); byExporter != 0 {
 			return byExporter
 		}
 		return strings.Compare(a.signal, b.signal)
 	})
-	cells := make([]*signalStatus, 0, len(keys))
+	statuses := make([]*mutableSignalStatus, 0, len(keys))
 	for _, key := range keys {
-		cells = append(cells, r.cells[key])
+		statuses = append(statuses, r.statuses[key])
 	}
 	r.mu.RUnlock()
 	entries := make(map[string][]SignalRuntimeStatus)
-	for _, cell := range cells {
-		status := cell.snapshot()
-		entries[status.Signal] = append(entries[status.Signal], status)
+	for _, status := range statuses {
+		runtimeStatus := status.snapshot()
+		entries[runtimeStatus.Signal] = append(entries[runtimeStatus.Signal], runtimeStatus)
 	}
 	for signal, signalEntries := range entries {
 		snapshot.Signals[signal] = mergeSignalStatuses(signalEntries)
@@ -124,34 +127,34 @@ func (r *StatusRegistry) Snapshot() StatusSnapshot {
 	return snapshot
 }
 
-func (s *signalStatus) snapshot() SignalRuntimeStatus {
+func (s *mutableSignalStatus) snapshot() SignalRuntimeStatus {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	status := s.status
+	status := s.SignalRuntimeStatus
 	status.LastProbeIDs = slices.Clone(status.LastProbeIDs)
 	status.InvalidItemsByReason = maps.Clone(status.InvalidItemsByReason)
 	return status
 }
 
-func (s *signalStatus) configure(cfg *Config) {
+func (s *mutableSignalStatus) configure(cfg *Config) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	signalConfig, _ := cfg.signal(s.status.Signal)
-	s.status.Table = signalConfig.Table
-	s.status.QueueEnabled = cfg.SendingQueue.HasValue()
-	s.status.QueueCapacity = 0
-	s.status.QueueUnit = ""
-	if s.status.QueueEnabled {
+	signalConfig, _ := cfg.signal(s.Signal)
+	s.Table = signalConfig.Table
+	s.QueueEnabled = cfg.SendingQueue.HasValue()
+	s.QueueCapacity = 0
+	s.QueueUnit = ""
+	if s.QueueEnabled {
 		queue := cfg.SendingQueue.Get()
-		s.status.QueueCapacity = queue.QueueSize
-		s.status.QueueUnit = queue.Sizer.String()
+		s.QueueCapacity = queue.QueueSize
+		s.QueueUnit = queue.Sizer.String()
 	}
-	if s.status.InvalidItemsByReason == nil {
-		s.status.InvalidItemsByReason = make(map[string]uint64)
+	if s.InvalidItemsByReason == nil {
+		s.InvalidItemsByReason = make(map[string]uint64)
 	}
 }
 
-func (s *signalStatus) markReady() {
+func (s *mutableSignalStatus) markReady() {
 	s.update(func(status *SignalRuntimeStatus) {
 		status.Ready = true
 		status.DestinationVerified = true
@@ -159,13 +162,13 @@ func (s *signalStatus) markReady() {
 	})
 }
 
-func (s *signalStatus) markStopped() {
+func (s *mutableSignalStatus) markStopped() {
 	s.update(func(status *SignalRuntimeStatus) {
 		status.Ready = false
 	})
 }
 
-func (s *signalStatus) recordProbeSuccess(probeIDs []string) {
+func (s *mutableSignalStatus) recordProbeSuccess(probeIDs []string) {
 	if len(probeIDs) == 0 {
 		return
 	}
@@ -175,7 +178,7 @@ func (s *signalStatus) recordProbeSuccess(probeIDs []string) {
 	})
 }
 
-func (s *signalStatus) recordWrite(records int, started time.Time, err error, permanent bool) {
+func (s *mutableSignalStatus) recordWrite(records int, started time.Time, err error, permanent bool) {
 	finished := s.now()
 	s.update(func(status *SignalRuntimeStatus) {
 		status.LastWriteAttempt = finished
@@ -203,12 +206,12 @@ func (s *signalStatus) recordWrite(records int, started time.Time, err error, pe
 	})
 }
 
-func (s *signalStatus) recordAmbiguous(records int, started time.Time, err error) {
+func (s *mutableSignalStatus) recordAmbiguous(records int, started time.Time, err error) {
 	s.recordWrite(records, started, err, false)
 	s.update(func(status *SignalRuntimeStatus) { status.AmbiguousRecords += uint64(records) })
 }
 
-func (s *signalStatus) recordRetryExhausted(records int) {
+func (s *mutableSignalStatus) recordRetryExhausted(records int) {
 	if records <= 0 {
 		return
 	}
@@ -217,9 +220,9 @@ func (s *signalStatus) recordRetryExhausted(records int) {
 	})
 }
 
-func (s *signalStatus) update(apply func(*SignalRuntimeStatus)) {
+func (s *mutableSignalStatus) update(apply func(*SignalRuntimeStatus)) {
 	s.mu.Lock()
-	apply(&s.status)
+	apply(&s.SignalRuntimeStatus)
 	s.mu.Unlock()
 }
 

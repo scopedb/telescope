@@ -38,7 +38,7 @@ type dbExporter struct {
 	client       *appendClient
 	logger       *zap.Logger
 	signal       string
-	status       *signalStatus
+	status       *mutableSignalStatus
 }
 
 func newDBExporter(cfg *Config, set exporter.Settings, signal string, statuses *StatusRegistry) (*dbExporter, error) {
@@ -50,9 +50,9 @@ func newDBExporter(cfg *Config, set exporter.Settings, signal string, statuses *
 		return nil, err
 	}
 	exporterID := set.ID.String()
-	var status *signalStatus
+	var status *mutableSignalStatus
 	if statuses == nil {
-		status = newSignalStatus(signal, func() time.Time { return time.Now().UTC() })
+		status = newMutableSignalStatus(signal, func() time.Time { return time.Now().UTC() })
 	} else {
 		status = statuses.forExporter(exporterID, signal)
 	}

@@ -31,13 +31,13 @@ func TestStatusRegistryTracksLifecycleAndWrites(t *testing.T) {
 	registry := NewStatusRegistry()
 	now := time.Date(2026, 8, 26, 10, 0, 0, 0, time.UTC)
 	registry.now = func() time.Time { return now }
-	cell := registry.forExporter("scopedb", signalLogs)
+	logsStatus := registry.forExporter("scopedb", signalLogs)
 	cfg := validTestConfig()
 
-	cell.configure(cfg)
-	cell.markReady()
-	cell.recordWrite(2, now.Add(-25*time.Millisecond), nil, false)
-	cell.recordProbeSuccess([]string{"probe-1", "probe-2"})
+	logsStatus.configure(cfg)
+	logsStatus.markReady()
+	logsStatus.recordWrite(2, now.Add(-25*time.Millisecond), nil, false)
+	logsStatus.recordProbeSuccess([]string{"probe-1", "probe-2"})
 
 	status := registry.Snapshot().Signals[signalLogs]
 	assert.True(t, status.Ready)
@@ -53,7 +53,7 @@ func TestStatusRegistryTracksLifecycleAndWrites(t *testing.T) {
 	assert.Equal(t, now, status.LastProbeSuccess)
 
 	now = now.Add(time.Second)
-	cell.recordWrite(3, now.Add(-10*time.Millisecond), &mappingError{
+	logsStatus.recordWrite(3, now.Add(-10*time.Millisecond), &mappingError{
 		reason: mappingReasonUnsupportedMetricType,
 		err:    errors.New("invalid payload"),
 	}, true)
@@ -63,16 +63,16 @@ func TestStatusRegistryTracksLifecycleAndWrites(t *testing.T) {
 	assert.Equal(t, uint64(3), status.PermanentFailedRecords)
 	assert.Equal(t, map[string]uint64{mappingReasonUnsupportedMetricType: 1}, status.InvalidItemsByReason)
 
-	cell.markStopped()
+	logsStatus.markStopped()
 	assert.False(t, registry.Snapshot().Signals[signalLogs].Ready)
 }
 
 func TestStatusRegistrySnapshotIsIndependent(t *testing.T) {
 	registry := NewStatusRegistry()
-	cell := registry.forExporter("scopedb", signalTraces)
+	tracesStatus := registry.forExporter("scopedb", signalTraces)
 	cfg := validTestConfig()
-	cell.configure(cfg)
-	cell.recordProbeSuccess([]string{"probe-1"})
+	tracesStatus.configure(cfg)
+	tracesStatus.recordProbeSuccess([]string{"probe-1"})
 
 	snapshot := registry.Snapshot()
 	status := snapshot.Signals[signalTraces]
@@ -88,16 +88,16 @@ func TestStatusRegistrySnapshotIsIndependent(t *testing.T) {
 
 func TestStatusRegistryReconfigurePreservesRuntimeState(t *testing.T) {
 	registry := NewStatusRegistry()
-	cell := registry.forExporter("scopedb", signalLogs)
+	logsStatus := registry.forExporter("scopedb", signalLogs)
 	cfg := validTestConfig()
-	cell.configure(cfg)
-	cell.markReady()
-	cell.recordWrite(3, time.Now(), nil, false)
-	cell.recordProbeSuccess([]string{"probe-1"})
+	logsStatus.configure(cfg)
+	logsStatus.markReady()
+	logsStatus.recordWrite(3, time.Now(), nil, false)
+	logsStatus.recordProbeSuccess([]string{"probe-1"})
 
 	cfg.Tables.Logs = "replacement.logs"
 	cfg.SendingQueue = configoptional.None[exporterhelper.QueueBatchConfig]()
-	cell.configure(cfg)
+	logsStatus.configure(cfg)
 
 	status := registry.Snapshot().Signals[signalLogs]
 	assert.Equal(t, "replacement.logs", status.Table)
