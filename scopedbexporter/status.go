@@ -34,9 +34,6 @@ type exporterSignalKey struct {
 	signal     string
 }
 
-// mutableSignalStatus is the live, locked counterpart of SignalRuntimeStatus:
-// exporters mutate the embedded value in place, while Snapshot exposes copies
-// of it without the lock.
 type mutableSignalStatus struct {
 	mu sync.RWMutex
 	SignalRuntimeStatus

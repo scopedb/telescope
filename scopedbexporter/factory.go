@@ -201,7 +201,7 @@ func (e *metricFilteringExporter) ConsumeMetrics(ctx context.Context, metrics pm
 		e.exp.status.recordWrite(
 			failure.dataPoints,
 			started,
-			time.Now().UTC(),
+			started,
 			consumererror.NewPermanent(failure.err),
 			true,
 		)

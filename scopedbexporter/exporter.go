@@ -120,13 +120,14 @@ func (e *dbExporter) recordAmbiguous(records int, started, finished time.Time, e
 }
 
 func (e *dbExporter) recordDelivery(payload *ingestPayload, result deliveryResult, started time.Time) {
+	finished := time.Now().UTC()
 	if len(result.succeeded) > 0 {
-		e.status.recordWrite(len(result.succeeded), started, time.Now().UTC(), nil, false)
-		e.status.recordProbeSuccess(probeIDsFromRecords(payload, result.succeeded), time.Now().UTC())
+		e.status.recordWrite(len(result.succeeded), started, finished, nil, false)
+		e.status.recordProbeSuccess(probeIDsFromRecords(payload, result.succeeded), finished)
 	}
 	failedRecords := 0
 	for _, failure := range result.failed {
-		e.status.recordWrite(failure.records, started, time.Now().UTC(), failure.err, true)
+		e.status.recordWrite(failure.records, started, finished, failure.err, true)
 		failedRecords += failure.records
 	}
 	if len(result.failed) > 0 {
@@ -134,7 +135,7 @@ func (e *dbExporter) recordDelivery(payload *ingestPayload, result deliveryResul
 			zap.String("signal", e.signal), zap.Int("failed_records", failedRecords), zap.Error(result.failed[0].err))
 	}
 	for _, failure := range result.ambiguous {
-		e.recordAmbiguous(failure.records, started, time.Now().UTC(), failure.err)
+		e.recordAmbiguous(failure.records, started, finished, failure.err)
 	}
 	if result.replayAttempts > 0 {
 		e.status.update(func(s *SignalRuntimeStatus) {
@@ -143,6 +144,6 @@ func (e *dbExporter) recordDelivery(payload *ingestPayload, result deliveryResul
 		})
 	}
 	if result.err != nil {
-		e.status.recordWrite(0, started, time.Now().UTC(), result.err, false)
+		e.status.recordWrite(0, started, finished, result.err, false)
 	}
 }
