@@ -2,7 +2,7 @@
 
 `scopedbexporter` is the ScopeDB exporter used by Telescope and is available to custom OpenTelemetry Collector distributions through `scopedbexporter.NewFactory()`. The component is named `scopedb`. It converts Collector `pdata` into user-selected ScopeDB columns and writes NDJSON with the ScopeDB Go SDK `Table.AppendNDJSON` API.
 
-For custom distributions, import `github.com/scopedb/telescope/scopedbexporter` and register `NewFactory()`. It keeps observation state private to each exporter instance. Telescope uses `NewFactoryWithRegistries` to share status and capture with its operational server. The status registry isolates status per named exporter component and signal and merges components by signal in snapshots; the capture registry remains shared across the factory's exporter components and is keyed by signal. There are no process-global registries.
+For custom distributions, import `github.com/scopedb/telescope/scopedbexporter` and register `NewFactory()`. Each factory it creates gets fresh status and capture registries that are not shared with any caller. Telescope uses `NewFactoryWithRegistries` to share status and capture with its operational server. The status registry isolates status per named exporter component and signal and merges components by signal in snapshots; the capture registry remains shared across the factory's exporter components and is keyed by signal. There are no process-global registries.
 
 ## Configuration
 

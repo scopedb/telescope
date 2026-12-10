@@ -32,19 +32,25 @@ import (
 	"go.uber.org/zap"
 )
 
-// NewFactory creates a Collector component with private observation state for
-// each exporter instance.
+// NewFactory creates a Collector component with fresh status and capture
+// registries that are not shared with any caller.
 func NewFactory() exporter.Factory {
-	return NewFactoryWithRegistries(nil, nil)
+	return NewFactoryWithRegistries(NewStatusRegistry(), NewCaptureRegistry())
 }
 
 // NewFactoryWithRegistries exposes delivery status and bounded captures through
 // caller-owned registries. Status is isolated per exporter component and
 // signal; Snapshot on the passed registry merges all components by signal. The
 // capture registry remains shared by signal across all exporter components
-// created by this factory. A nil status registry keeps status private to each
-// instance; a nil capture registry disables capture.
+// created by this factory. Both registries are required; it panics if either
+// is nil.
 func NewFactoryWithRegistries(statuses *StatusRegistry, captures *CaptureRegistry) exporter.Factory {
+	if statuses == nil {
+		panic("scopedbexporter: NewFactoryWithRegistries requires a non-nil status registry")
+	}
+	if captures == nil {
+		panic("scopedbexporter: NewFactoryWithRegistries requires a non-nil capture registry")
+	}
 	return exporter.NewFactory(
 		typeStr,
 		createDefaultConfig,

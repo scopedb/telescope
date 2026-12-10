@@ -66,7 +66,7 @@ func NewCaptureRegistry() *CaptureRegistry {
 }
 
 func (r *CaptureRegistry) HasActiveCapture(signal string) bool {
-	if r == nil || !r.active.Load() {
+	if !r.active.Load() {
 		return false
 	}
 	r.mu.Lock()
@@ -112,10 +112,6 @@ func (r *CaptureRegistry) capture(
 	if timeout <= 0 {
 		return CapturedSample{}, errors.New("capture timeout must be greater than zero")
 	}
-	if r == nil {
-		return CapturedSample{}, errors.New("capture registry is unavailable")
-	}
-
 	session := newCaptureSession(signal, limit)
 	r.mu.Lock()
 	if r.sessions[signal] != nil {
@@ -200,7 +196,7 @@ func (r *CaptureRegistry) ObserveMetrics(metrics pmetric.Metrics) {
 }
 
 func (r *CaptureRegistry) observe(signal string, appendPrefix func(*captureSession, int) int) {
-	if r == nil || !r.active.Load() {
+	if !r.active.Load() {
 		return
 	}
 	r.mu.Lock()

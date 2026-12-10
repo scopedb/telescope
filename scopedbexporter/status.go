@@ -94,9 +94,6 @@ func (r *StatusRegistry) forExporter(exporterID, signal string) *mutableSignalSt
 
 func (r *StatusRegistry) Snapshot() StatusSnapshot {
 	snapshot := StatusSnapshot{Signals: make(map[string]SignalRuntimeStatus, 3)}
-	if r == nil {
-		return snapshot
-	}
 	r.mu.RLock()
 	keys := slices.SortedFunc(maps.Keys(r.statuses), func(a, b exporterSignalKey) int {
 		if byExporter := strings.Compare(a.exporterID, b.exporterID); byExporter != 0 {

@@ -73,7 +73,7 @@ func TestExporterConsumesLogsThroughAppend(t *testing.T) {
 			cfg.Compression = compression
 			cfg.Mappings.Logs = shorthandMapping(map[string]string{"message": "log.message"})
 			statuses := NewStatusRegistry()
-			exp, err := NewFactoryWithRegistries(statuses, nil).CreateLogs(context.Background(), exportertest.NewNopSettings(typeStr), cfg)
+			exp, err := NewFactoryWithRegistries(statuses, NewCaptureRegistry()).CreateLogs(context.Background(), exportertest.NewNopSettings(typeStr), cfg)
 			require.NoError(t, err)
 			require.NoError(t, exp.Start(context.Background(), componenttest.NewNopHost()))
 			defer exp.Shutdown(context.Background())
@@ -157,7 +157,7 @@ func TestExporterStartsWithoutContactingDestination(t *testing.T) {
 	defer server.Close()
 	cfg := testExporterConfig(server.URL)
 	statuses := NewStatusRegistry()
-	exp, err := NewFactoryWithRegistries(statuses, nil).CreateLogs(t.Context(), exportertest.NewNopSettings(typeStr), cfg)
+	exp, err := NewFactoryWithRegistries(statuses, NewCaptureRegistry()).CreateLogs(t.Context(), exportertest.NewNopSettings(typeStr), cfg)
 	require.NoError(t, err)
 	require.NoError(t, exp.Start(t.Context(), componenttest.NewNopHost()))
 	defer exp.Shutdown(context.Background())
@@ -194,7 +194,7 @@ func TestMetricExporterDropsOnlyTheInvalidMetric(t *testing.T) {
 	cfg := testExporterConfig(server.URL)
 	cfg.Mappings.Metrics = shorthandMapping(map[string]string{"value": "metric.name"})
 	statuses := NewStatusRegistry()
-	exp, err := NewFactoryWithRegistries(statuses, nil).CreateMetrics(context.Background(), exportertest.NewNopSettings(typeStr), cfg)
+	exp, err := NewFactoryWithRegistries(statuses, NewCaptureRegistry()).CreateMetrics(context.Background(), exportertest.NewNopSettings(typeStr), cfg)
 	require.NoError(t, err)
 	require.NoError(t, exp.Start(context.Background(), componenttest.NewNopHost()))
 	defer exp.Shutdown(context.Background())
@@ -255,20 +255,28 @@ func writeAppendCommitted(t *testing.T, w http.ResponseWriter, rows int64) {
 	}))
 }
 
+func TestNewFactoryWithRegistriesPanicsOnNilRegistry(t *testing.T) {
+	assert.Panics(t, func() { NewFactoryWithRegistries(nil, NewCaptureRegistry()) })
+	assert.Panics(t, func() { NewFactoryWithRegistries(NewStatusRegistry(), nil) })
+	assert.Panics(t, func() { NewFactoryWithRegistries(nil, nil) })
+}
+
 func TestDefaultFactoryIsolatesNamedExporters(t *testing.T) {
 	factory := NewFactory()
-	create := func(factory exporter.Factory, table string) *capturingLogsExporter {
+	create := func(factory exporter.Factory, name, table string) *capturingLogsExporter {
 		cfg := testExporterConfig("https://scopedb.invalid")
 		cfg.Tables.Logs = table
-		exp, err := factory.CreateLogs(t.Context(), exportertest.NewNopSettings(typeStr), cfg)
+		settings := exportertest.NewNopSettings(typeStr)
+		settings.ID = component.NewIDWithName(typeStr, name)
+		exp, err := factory.CreateLogs(t.Context(), settings, cfg)
 		require.NoError(t, err)
 		require.NoError(t, exp.Start(t.Context(), componenttest.NewNopHost()))
 		t.Cleanup(func() { require.NoError(t, exp.Shutdown(context.Background())) })
 		return exp.(*capturingLogsExporter)
 	}
-	first := create(factory, "first")
-	second := create(factory, "second")
-	third := create(NewFactory(), "third")
+	first := create(factory, "first", "first")
+	second := create(factory, "second", "second")
+	third := create(NewFactory(), "third", "third")
 	first.exp.status.recordWrite(3, time.Now(), time.Now(), nil, false)
 	for _, entry := range []struct {
 		exp     *capturingLogsExporter
@@ -286,7 +294,7 @@ func TestDefaultFactoryIsolatesNamedExporters(t *testing.T) {
 func startTestLogsExporter(t *testing.T, cfg *Config) (exporter.Logs, *StatusRegistry) {
 	t.Helper()
 	statuses := NewStatusRegistry()
-	exp, err := NewFactoryWithRegistries(statuses, nil).CreateLogs(t.Context(), exportertest.NewNopSettings(typeStr), cfg)
+	exp, err := NewFactoryWithRegistries(statuses, NewCaptureRegistry()).CreateLogs(t.Context(), exportertest.NewNopSettings(typeStr), cfg)
 	require.NoError(t, err)
 	require.NoError(t, exp.Start(t.Context(), componenttest.NewNopHost()))
 	t.Cleanup(func() { require.NoError(t, exp.Shutdown(context.Background())) })
@@ -330,7 +338,7 @@ func TestNamedMetricsExportersReportIsolatedDeliveryMetrics(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, provider.Shutdown(context.Background())) })
 
 	statuses := NewStatusRegistry()
-	factory := NewFactoryWithRegistries(statuses, nil)
+	factory := NewFactoryWithRegistries(statuses, NewCaptureRegistry())
 	create := func(name, table string, validPoints, invalidMetrics int) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.Method {
