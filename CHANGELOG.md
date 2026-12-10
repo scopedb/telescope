@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Improvements
+
+* Custom Go builds now require Go 1.27.4 or later. Update the OpenTelemetry Go modules to v1.47.0 and `github.com/klauspost/compress` to v1.20.2 to clear the vulnerabilities reported by `govulncheck` (GO-2026-6975, GO-2026-6974, GO-2026-6865, GO-2026-6859).
+
 ## v0.4.0 (2026-11-03)
 
 ### Breaking changes
