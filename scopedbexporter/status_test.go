@@ -31,12 +31,13 @@ func TestStatusRegistryTracksLifecycleAndWrites(t *testing.T) {
 	registry := NewStatusRegistry()
 	now := time.Date(2026, 8, 26, 10, 0, 0, 0, time.UTC)
 	registry.now = func() time.Time { return now }
+	cell := registry.forExporter("scopedb", signalLogs)
 	cfg := validTestConfig()
 
-	registry.configure(signalLogs, cfg)
-	registry.markReady(signalLogs)
-	registry.recordWrite(signalLogs, 2, now.Add(-25*time.Millisecond), nil, false)
-	registry.recordProbeSuccess(signalLogs, []string{"probe-1", "probe-2"})
+	cell.configure(cfg)
+	cell.markReady()
+	cell.recordWrite(2, now.Add(-25*time.Millisecond), nil, false)
+	cell.recordProbeSuccess([]string{"probe-1", "probe-2"})
 
 	status := registry.Snapshot().Signals[signalLogs]
 	assert.True(t, status.Ready)
@@ -52,7 +53,7 @@ func TestStatusRegistryTracksLifecycleAndWrites(t *testing.T) {
 	assert.Equal(t, now, status.LastProbeSuccess)
 
 	now = now.Add(time.Second)
-	registry.recordWrite(signalLogs, 3, now.Add(-10*time.Millisecond), &mappingError{
+	cell.recordWrite(3, now.Add(-10*time.Millisecond), &mappingError{
 		reason: mappingReasonUnsupportedMetricType,
 		err:    errors.New("invalid payload"),
 	}, true)
@@ -62,15 +63,16 @@ func TestStatusRegistryTracksLifecycleAndWrites(t *testing.T) {
 	assert.Equal(t, uint64(3), status.PermanentFailedRecords)
 	assert.Equal(t, map[string]uint64{mappingReasonUnsupportedMetricType: 1}, status.InvalidItemsByReason)
 
-	registry.markStopped(signalLogs)
+	cell.markStopped()
 	assert.False(t, registry.Snapshot().Signals[signalLogs].Ready)
 }
 
 func TestStatusRegistrySnapshotIsIndependent(t *testing.T) {
 	registry := NewStatusRegistry()
+	cell := registry.forExporter("scopedb", signalTraces)
 	cfg := validTestConfig()
-	registry.configure(signalTraces, cfg)
-	registry.recordProbeSuccess(signalTraces, []string{"probe-1"})
+	cell.configure(cfg)
+	cell.recordProbeSuccess([]string{"probe-1"})
 
 	snapshot := registry.Snapshot()
 	status := snapshot.Signals[signalTraces]
@@ -86,15 +88,16 @@ func TestStatusRegistrySnapshotIsIndependent(t *testing.T) {
 
 func TestStatusRegistryReconfigurePreservesRuntimeState(t *testing.T) {
 	registry := NewStatusRegistry()
+	cell := registry.forExporter("scopedb", signalLogs)
 	cfg := validTestConfig()
-	registry.configure(signalLogs, cfg)
-	registry.markReady(signalLogs)
-	registry.recordWrite(signalLogs, 3, time.Now(), nil, false)
-	registry.recordProbeSuccess(signalLogs, []string{"probe-1"})
+	cell.configure(cfg)
+	cell.markReady()
+	cell.recordWrite(3, time.Now(), nil, false)
+	cell.recordProbeSuccess([]string{"probe-1"})
 
 	cfg.Tables.Logs = "replacement.logs"
 	cfg.SendingQueue = configoptional.None[exporterhelper.QueueBatchConfig]()
-	registry.configure(signalLogs, cfg)
+	cell.configure(cfg)
 
 	status := registry.Snapshot().Signals[signalLogs]
 	assert.Equal(t, "replacement.logs", status.Table)
@@ -116,27 +119,30 @@ func TestStatusRegistryIsolatesExportersAndMergesSnapshot(t *testing.T) {
 	cfgB := validTestConfig()
 	cfgB.Tables.Metrics = "b.metrics"
 
-	statusA := registry.forExporter("scopedb/metrics-a")
-	statusB := registry.forExporter("scopedb/metrics-b")
-	assert.Same(t, statusA, registry.forExporter("scopedb/metrics-a"))
-	statusA.configure(signalMetrics, cfgA)
-	statusB.configure(signalMetrics, cfgB)
-	statusA.recordWrite(signalMetrics, 5, now, nil, false)
-	statusB.recordWrite(signalMetrics, 7, now, nil, false)
+	statusAMetrics := registry.forExporter("scopedb/metrics-a", signalMetrics)
+	statusBMetrics := registry.forExporter("scopedb/metrics-b", signalMetrics)
+	assert.Same(t, statusAMetrics, registry.forExporter("scopedb/metrics-a", signalMetrics))
+	statusALogs := registry.forExporter("scopedb/metrics-a", signalLogs)
+	statusBLogs := registry.forExporter("scopedb/metrics-b", signalLogs)
+	assert.NotSame(t, statusAMetrics, statusALogs)
+	statusAMetrics.configure(cfgA)
+	statusBMetrics.configure(cfgB)
+	statusAMetrics.recordWrite(5, now, nil, false)
+	statusBMetrics.recordWrite(7, now, nil, false)
 
-	assert.Equal(t, "a.metrics", statusA.Snapshot().Signals[signalMetrics].Table)
-	assert.Equal(t, uint64(5), statusA.Snapshot().Signals[signalMetrics].ConfirmedWrittenRecords)
-	assert.Equal(t, "b.metrics", statusB.Snapshot().Signals[signalMetrics].Table)
-	assert.Equal(t, uint64(7), statusB.Snapshot().Signals[signalMetrics].ConfirmedWrittenRecords)
+	assert.Equal(t, "a.metrics", statusAMetrics.snapshot().Table)
+	assert.Equal(t, uint64(5), statusAMetrics.snapshot().ConfirmedWrittenRecords)
+	assert.Equal(t, "b.metrics", statusBMetrics.snapshot().Table)
+	assert.Equal(t, uint64(7), statusBMetrics.snapshot().ConfirmedWrittenRecords)
 
 	merged := registry.Snapshot().Signals[signalMetrics]
 	assert.Equal(t, uint64(12), merged.ConfirmedWrittenRecords)
 	assert.Empty(t, merged.Table)
 
-	statusA.configure(signalLogs, cfgA)
-	statusB.configure(signalLogs, cfgB)
-	statusA.recordWrite(signalLogs, 2, now, nil, false)
-	statusB.recordWrite(signalLogs, 3, now, nil, false)
+	statusALogs.configure(cfgA)
+	statusBLogs.configure(cfgB)
+	statusALogs.recordWrite(2, now, nil, false)
+	statusBLogs.recordWrite(3, now, nil, false)
 	mergedLogs := registry.Snapshot().Signals[signalLogs]
 	assert.Equal(t, "test.logs", mergedLogs.Table)
 	assert.Equal(t, uint64(5), mergedLogs.ConfirmedWrittenRecords)

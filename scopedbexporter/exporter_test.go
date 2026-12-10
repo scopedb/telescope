@@ -269,7 +269,7 @@ func TestDefaultFactoryIsolatesNamedExporters(t *testing.T) {
 	first := create(factory, "first")
 	second := create(factory, "second")
 	third := create(NewFactory(), "third")
-	first.exp.statuses.recordWrite(signalLogs, 3, time.Now(), nil, false)
+	first.exp.status.recordWrite(3, time.Now(), nil, false)
 	for _, entry := range []struct {
 		exp     *capturingLogsExporter
 		table   string
@@ -277,7 +277,7 @@ func TestDefaultFactoryIsolatesNamedExporters(t *testing.T) {
 	}{
 		{first, "first", 3}, {second, "second", 0}, {third, "third", 0},
 	} {
-		snapshot := entry.exp.exp.statuses.Snapshot().Signals[signalLogs]
+		snapshot := entry.exp.exp.status.snapshot()
 		require.Equal(t, entry.table, snapshot.Table)
 		require.Equal(t, entry.written, snapshot.ConfirmedWrittenRecords)
 	}

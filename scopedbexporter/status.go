@@ -19,15 +19,26 @@ package scopedbexporter
 import (
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
 
 type StatusRegistry struct {
-	mu       sync.RWMutex
-	now      func() time.Time
-	signals  map[string]SignalRuntimeStatus
-	children map[string]*StatusRegistry
+	mu    sync.RWMutex
+	now   func() time.Time
+	cells map[exporterSignalKey]*signalStatus
+}
+
+type exporterSignalKey struct {
+	exporterID string
+	signal     string
+}
+
+type signalStatus struct {
+	mu     sync.RWMutex
+	now    func() time.Time
+	status SignalRuntimeStatus
 }
 
 type StatusSnapshot struct {
@@ -59,73 +70,114 @@ type SignalRuntimeStatus struct {
 	InvalidItemsByReason     map[string]uint64
 }
 
-func (r *StatusRegistry) recordAmbiguous(signal string, records int, started time.Time, err error) {
-	r.recordWrite(signal, records, started, err, false)
-	r.update(signal, func(status *SignalRuntimeStatus) { status.AmbiguousRecords += uint64(records) })
-}
-
 func NewStatusRegistry() *StatusRegistry {
 	return &StatusRegistry{
-		now:     func() time.Time { return time.Now().UTC() },
-		signals: make(map[string]SignalRuntimeStatus, 3),
+		now:   func() time.Time { return time.Now().UTC() },
+		cells: make(map[exporterSignalKey]*signalStatus),
 	}
 }
 
-func (r *StatusRegistry) configure(signal string, cfg *Config) {
-	if r == nil || cfg == nil {
-		return
+func newSignalStatus(signal string, now func() time.Time) *signalStatus {
+	return &signalStatus{
+		now:    now,
+		status: SignalRuntimeStatus{Signal: signal},
 	}
+}
 
+func (r *StatusRegistry) forExporter(exporterID, signal string) *signalStatus {
 	r.mu.Lock()
-	status := r.signals[signal]
-	signalConfig, _ := cfg.signal(signal)
-	status.Signal = signal
-	status.Table = signalConfig.Table
-	status.QueueEnabled = cfg.SendingQueue.HasValue()
-	status.QueueCapacity = 0
-	status.QueueUnit = ""
-	if status.QueueEnabled {
-		queue := cfg.SendingQueue.Get()
-		status.QueueCapacity = queue.QueueSize
-		status.QueueUnit = queue.Sizer.String()
+	defer r.mu.Unlock()
+	key := exporterSignalKey{exporterID: exporterID, signal: signal}
+	if cell, ok := r.cells[key]; ok {
+		return cell
 	}
-	if status.InvalidItemsByReason == nil {
-		status.InvalidItemsByReason = make(map[string]uint64)
-	}
-	r.signals[signal] = status
-	r.mu.Unlock()
+	cell := newSignalStatus(signal, r.now)
+	r.cells[key] = cell
+	return cell
 }
 
-func (r *StatusRegistry) markReady(signal string) {
-	r.update(signal, func(status *SignalRuntimeStatus) {
+func (r *StatusRegistry) Snapshot() StatusSnapshot {
+	snapshot := StatusSnapshot{Signals: make(map[string]SignalRuntimeStatus, 3)}
+	if r == nil {
+		return snapshot
+	}
+	r.mu.RLock()
+	keys := slices.SortedFunc(maps.Keys(r.cells), func(a, b exporterSignalKey) int {
+		if byExporter := strings.Compare(a.exporterID, b.exporterID); byExporter != 0 {
+			return byExporter
+		}
+		return strings.Compare(a.signal, b.signal)
+	})
+	cells := make([]*signalStatus, 0, len(keys))
+	for _, key := range keys {
+		cells = append(cells, r.cells[key])
+	}
+	r.mu.RUnlock()
+	entries := make(map[string][]SignalRuntimeStatus)
+	for _, cell := range cells {
+		status := cell.snapshot()
+		entries[status.Signal] = append(entries[status.Signal], status)
+	}
+	for signal, signalEntries := range entries {
+		snapshot.Signals[signal] = mergeSignalStatuses(signalEntries)
+	}
+	return snapshot
+}
+
+func (s *signalStatus) snapshot() SignalRuntimeStatus {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	status := s.status
+	status.LastProbeIDs = slices.Clone(status.LastProbeIDs)
+	status.InvalidItemsByReason = maps.Clone(status.InvalidItemsByReason)
+	return status
+}
+
+func (s *signalStatus) configure(cfg *Config) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	signalConfig, _ := cfg.signal(s.status.Signal)
+	s.status.Table = signalConfig.Table
+	s.status.QueueEnabled = cfg.SendingQueue.HasValue()
+	s.status.QueueCapacity = 0
+	s.status.QueueUnit = ""
+	if s.status.QueueEnabled {
+		queue := cfg.SendingQueue.Get()
+		s.status.QueueCapacity = queue.QueueSize
+		s.status.QueueUnit = queue.Sizer.String()
+	}
+	if s.status.InvalidItemsByReason == nil {
+		s.status.InvalidItemsByReason = make(map[string]uint64)
+	}
+}
+
+func (s *signalStatus) markReady() {
+	s.update(func(status *SignalRuntimeStatus) {
 		status.Ready = true
 		status.DestinationVerified = true
 		status.LastError = ""
 	})
 }
 
-func (r *StatusRegistry) markStopped(signal string) {
-	r.update(signal, func(status *SignalRuntimeStatus) {
+func (s *signalStatus) markStopped() {
+	s.update(func(status *SignalRuntimeStatus) {
 		status.Ready = false
 	})
 }
 
-func (r *StatusRegistry) recordProbeSuccess(signal string, probeIDs []string) {
+func (s *signalStatus) recordProbeSuccess(probeIDs []string) {
 	if len(probeIDs) == 0 {
 		return
 	}
-	r.update(signal, func(status *SignalRuntimeStatus) {
+	s.update(func(status *SignalRuntimeStatus) {
 		status.LastProbeIDs = append(status.LastProbeIDs[:0], probeIDs...)
-		status.LastProbeSuccess = r.now()
+		status.LastProbeSuccess = s.now()
 	})
 }
 
-func (r *StatusRegistry) recordWrite(signal string, records int, started time.Time, err error, permanent bool) {
-	if r == nil {
-		return
-	}
-	finished := r.now()
-	r.update(signal, func(status *SignalRuntimeStatus) {
+func (s *signalStatus) recordWrite(records int, started time.Time, err error, permanent bool) {
+	finished := s.now()
+	s.update(func(status *SignalRuntimeStatus) {
 		status.LastWriteAttempt = finished
 		status.LastWriteDuration = finished.Sub(started)
 		if err == nil {
@@ -151,84 +203,24 @@ func (r *StatusRegistry) recordWrite(signal string, records int, started time.Ti
 	})
 }
 
-func (r *StatusRegistry) recordRetryExhausted(signal string, records int) {
-	if r == nil || records <= 0 {
+func (s *signalStatus) recordAmbiguous(records int, started time.Time, err error) {
+	s.recordWrite(records, started, err, false)
+	s.update(func(status *SignalRuntimeStatus) { status.AmbiguousRecords += uint64(records) })
+}
+
+func (s *signalStatus) recordRetryExhausted(records int) {
+	if records <= 0 {
 		return
 	}
-	r.update(signal, func(status *SignalRuntimeStatus) {
+	s.update(func(status *SignalRuntimeStatus) {
 		status.RetryExhaustedRecords += uint64(records)
 	})
 }
 
-func (r *StatusRegistry) update(signal string, apply func(*SignalRuntimeStatus)) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	status := r.signals[signal]
-	status.Signal = signal
-	apply(&status)
-	r.signals[signal] = status
-	r.mu.Unlock()
-}
-
-func (r *StatusRegistry) forExporter(exporterID string) *StatusRegistry {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.children == nil {
-		r.children = make(map[string]*StatusRegistry)
-	}
-	if child, ok := r.children[exporterID]; ok {
-		return child
-	}
-	child := &StatusRegistry{
-		now:     r.now,
-		signals: make(map[string]SignalRuntimeStatus, 3),
-	}
-	r.children[exporterID] = child
-	return child
-}
-
-func (r *StatusRegistry) Snapshot() StatusSnapshot {
-	snapshot := StatusSnapshot{Signals: make(map[string]SignalRuntimeStatus, 3)}
-	if r == nil {
-		return snapshot
-	}
-	entries := make(map[string][]SignalRuntimeStatus)
-	for signal, status := range r.clonedSignals() {
-		entries[signal] = append(entries[signal], status)
-	}
-	for _, child := range r.childRegistries() {
-		for signal, status := range child.clonedSignals() {
-			entries[signal] = append(entries[signal], status)
-		}
-	}
-	for signal, signalEntries := range entries {
-		snapshot.Signals[signal] = mergeSignalStatuses(signalEntries)
-	}
-	return snapshot
-}
-
-func (r *StatusRegistry) clonedSignals() map[string]SignalRuntimeStatus {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	cloned := make(map[string]SignalRuntimeStatus, len(r.signals))
-	for signal, status := range r.signals {
-		status.LastProbeIDs = slices.Clone(status.LastProbeIDs)
-		status.InvalidItemsByReason = maps.Clone(status.InvalidItemsByReason)
-		cloned[signal] = status
-	}
-	return cloned
-}
-
-func (r *StatusRegistry) childRegistries() []*StatusRegistry {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	children := make([]*StatusRegistry, 0, len(r.children))
-	for _, exporterID := range slices.Sorted(maps.Keys(r.children)) {
-		children = append(children, r.children[exporterID])
-	}
-	return children
+func (s *signalStatus) update(apply func(*SignalRuntimeStatus)) {
+	s.mu.Lock()
+	apply(&s.status)
+	s.mu.Unlock()
 }
 
 func mergeSignalStatuses(entries []SignalRuntimeStatus) SignalRuntimeStatus {
