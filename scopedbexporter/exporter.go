@@ -38,7 +38,7 @@ type dbExporter struct {
 	client       *appendClient
 	logger       *zap.Logger
 	signal       string
-	statuses     *StatusRegistry
+	status       *mutableSignalStatus
 }
 
 func newDBExporter(cfg *Config, set exporter.Settings, signal string, statuses *StatusRegistry) (*dbExporter, error) {
@@ -49,10 +49,14 @@ func newDBExporter(cfg *Config, set exporter.Settings, signal string, statuses *
 	if err != nil {
 		return nil, err
 	}
+	exporterID := set.ID.String()
+	var status *mutableSignalStatus
 	if statuses == nil {
-		statuses = NewStatusRegistry()
+		status = newMutableSignalStatus(signal)
+	} else {
+		status = statuses.forExporter(exporterID, signal)
 	}
-	statuses.configure(signal, cfg)
+	status.configure(cfg)
 
 	exp := &dbExporter{
 		persistent:   cfg.SendingQueue.HasValue() && cfg.SendingQueue.Get().StorageID != nil,
@@ -61,12 +65,12 @@ func newDBExporter(cfg *Config, set exporter.Settings, signal string, statuses *
 		client:       client,
 		logger:       set.Logger.Named("scopedbexporter"),
 		signal:       signal,
-		statuses:     statuses,
+		status:       status,
+		exporterID:   exporterID,
 	}
 	if set.MeterProvider != nil {
 		exp.meter = set.MeterProvider.Meter("github.com/scopedb/telescope/scopedbexporter")
 	}
-	exp.exporterID = set.ID.String()
 	return exp, nil
 }
 
@@ -87,14 +91,14 @@ func (e *dbExporter) start(_ context.Context, _ component.Host) error {
 
 	// Destination checks belong to `telescope validate`. Runtime admission must
 	// not depend on the downstream service being available during a restart.
-	e.statuses.update(e.signal, func(status *SignalRuntimeStatus) { status.Ready = true })
+	e.status.update(func(status *SignalRuntimeStatus) { status.Ready = true })
 	return nil
 }
 
 func (e *dbExporter) shutdown(_ context.Context) error {
-	e.statuses.markStopped(e.signal)
+	e.status.markStopped()
 	e.client.Close()
-	s := e.statuses.Snapshot().Signals[e.signal]
+	s := e.status.snapshot()
 	log := e.logger.Info
 	if s.AmbiguousRecords+s.PermanentFailedRecords+s.RetryExhaustedRecords+s.EnqueueFailedRecords > 0 {
 		log = e.logger.Warn
@@ -107,8 +111,8 @@ func (e *dbExporter) shutdown(_ context.Context) error {
 	return nil
 }
 
-func (e *dbExporter) recordAmbiguous(records int, started time.Time, err error) {
-	e.statuses.recordAmbiguous(e.signal, records, started, err)
+func (e *dbExporter) recordAmbiguous(records int, started, finished time.Time, err error) {
+	e.status.recordAmbiguous(records, started, finished, err)
 	if e.logger != nil {
 		e.logger.Warn("ScopeDB append outcome is ambiguous; these records will not be retried",
 			zap.String("signal", e.signal), zap.Int("ambiguous_records", records), zap.Error(err))
@@ -116,13 +120,14 @@ func (e *dbExporter) recordAmbiguous(records int, started time.Time, err error) 
 }
 
 func (e *dbExporter) recordDelivery(payload *ingestPayload, result deliveryResult, started time.Time) {
+	finished := time.Now().UTC()
 	if len(result.succeeded) > 0 {
-		e.statuses.recordWrite(e.signal, len(result.succeeded), started, nil, false)
-		e.statuses.recordProbeSuccess(e.signal, probeIDsFromRecords(payload, result.succeeded))
+		e.status.recordWrite(len(result.succeeded), started, finished, nil, false)
+		e.status.recordProbeSuccess(probeIDsFromRecords(payload, result.succeeded), finished)
 	}
 	failedRecords := 0
 	for _, failure := range result.failed {
-		e.statuses.recordWrite(e.signal, failure.records, started, failure.err, true)
+		e.status.recordWrite(failure.records, started, finished, failure.err, true)
 		failedRecords += failure.records
 	}
 	if len(result.failed) > 0 {
@@ -130,15 +135,15 @@ func (e *dbExporter) recordDelivery(payload *ingestPayload, result deliveryResul
 			zap.String("signal", e.signal), zap.Int("failed_records", failedRecords), zap.Error(result.failed[0].err))
 	}
 	for _, failure := range result.ambiguous {
-		e.recordAmbiguous(failure.records, started, failure.err)
+		e.recordAmbiguous(failure.records, started, finished, failure.err)
 	}
 	if result.replayAttempts > 0 {
-		e.statuses.update(e.signal, func(s *SignalRuntimeStatus) {
+		e.status.update(func(s *SignalRuntimeStatus) {
 			s.AmbiguousReplayAttempts += uint64(result.replayAttempts)
 			s.AmbiguousReplayedRecords += uint64(result.replayedRecords)
 		})
 	}
 	if result.err != nil {
-		e.statuses.recordWrite(e.signal, 0, started, result.err, false)
+		e.status.recordWrite(0, started, finished, result.err, false)
 	}
 }

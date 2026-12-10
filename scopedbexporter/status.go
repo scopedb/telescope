@@ -19,14 +19,24 @@ package scopedbexporter
 import (
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
 
 type StatusRegistry struct {
-	mu      sync.RWMutex
-	now     func() time.Time
-	signals map[string]SignalRuntimeStatus
+	mu       sync.RWMutex
+	statuses map[exporterSignalKey]*mutableSignalStatus
+}
+
+type exporterSignalKey struct {
+	exporterID string
+	signal     string
+}
+
+type mutableSignalStatus struct {
+	mu sync.RWMutex
+	SignalRuntimeStatus
 }
 
 type StatusSnapshot struct {
@@ -58,73 +68,111 @@ type SignalRuntimeStatus struct {
 	InvalidItemsByReason     map[string]uint64
 }
 
-func (r *StatusRegistry) recordAmbiguous(signal string, records int, started time.Time, err error) {
-	r.recordWrite(signal, records, started, err, false)
-	r.update(signal, func(status *SignalRuntimeStatus) { status.AmbiguousRecords += uint64(records) })
-}
-
 func NewStatusRegistry() *StatusRegistry {
 	return &StatusRegistry{
-		now:     func() time.Time { return time.Now().UTC() },
-		signals: make(map[string]SignalRuntimeStatus, 3),
+		statuses: make(map[exporterSignalKey]*mutableSignalStatus),
 	}
 }
 
-func (r *StatusRegistry) configure(signal string, cfg *Config) {
-	if r == nil || cfg == nil {
-		return
+func newMutableSignalStatus(signal string) *mutableSignalStatus {
+	return &mutableSignalStatus{
+		SignalRuntimeStatus: SignalRuntimeStatus{Signal: signal},
 	}
+}
 
+func (r *StatusRegistry) forExporter(exporterID, signal string) *mutableSignalStatus {
 	r.mu.Lock()
-	status := r.signals[signal]
-	signalConfig, _ := cfg.signal(signal)
-	status.Signal = signal
-	status.Table = signalConfig.Table
-	status.QueueEnabled = cfg.SendingQueue.HasValue()
-	status.QueueCapacity = 0
-	status.QueueUnit = ""
-	if status.QueueEnabled {
-		queue := cfg.SendingQueue.Get()
-		status.QueueCapacity = queue.QueueSize
-		status.QueueUnit = queue.Sizer.String()
+	defer r.mu.Unlock()
+	key := exporterSignalKey{exporterID: exporterID, signal: signal}
+	if status, ok := r.statuses[key]; ok {
+		return status
 	}
-	if status.InvalidItemsByReason == nil {
-		status.InvalidItemsByReason = make(map[string]uint64)
-	}
-	r.signals[signal] = status
-	r.mu.Unlock()
+	status := newMutableSignalStatus(signal)
+	r.statuses[key] = status
+	return status
 }
 
-func (r *StatusRegistry) markReady(signal string) {
-	r.update(signal, func(status *SignalRuntimeStatus) {
+func (r *StatusRegistry) Snapshot() StatusSnapshot {
+	snapshot := StatusSnapshot{Signals: make(map[string]SignalRuntimeStatus, 3)}
+	if r == nil {
+		return snapshot
+	}
+	r.mu.RLock()
+	keys := slices.SortedFunc(maps.Keys(r.statuses), func(a, b exporterSignalKey) int {
+		if byExporter := strings.Compare(a.exporterID, b.exporterID); byExporter != 0 {
+			return byExporter
+		}
+		return strings.Compare(a.signal, b.signal)
+	})
+	statuses := make([]*mutableSignalStatus, 0, len(keys))
+	for _, key := range keys {
+		statuses = append(statuses, r.statuses[key])
+	}
+	r.mu.RUnlock()
+	entries := make(map[string][]SignalRuntimeStatus)
+	for _, status := range statuses {
+		runtimeStatus := status.snapshot()
+		entries[runtimeStatus.Signal] = append(entries[runtimeStatus.Signal], runtimeStatus)
+	}
+	for signal, signalEntries := range entries {
+		snapshot.Signals[signal] = mergeSignalStatuses(signalEntries)
+	}
+	return snapshot
+}
+
+func (s *mutableSignalStatus) snapshot() SignalRuntimeStatus {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	status := s.SignalRuntimeStatus
+	status.LastProbeIDs = slices.Clone(status.LastProbeIDs)
+	status.InvalidItemsByReason = maps.Clone(status.InvalidItemsByReason)
+	return status
+}
+
+func (s *mutableSignalStatus) configure(cfg *Config) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	signalConfig, _ := cfg.signal(s.Signal)
+	s.Table = signalConfig.Table
+	s.QueueEnabled = cfg.SendingQueue.HasValue()
+	s.QueueCapacity = 0
+	s.QueueUnit = ""
+	if s.QueueEnabled {
+		queue := cfg.SendingQueue.Get()
+		s.QueueCapacity = queue.QueueSize
+		s.QueueUnit = queue.Sizer.String()
+	}
+	if s.InvalidItemsByReason == nil {
+		s.InvalidItemsByReason = make(map[string]uint64)
+	}
+}
+
+func (s *mutableSignalStatus) markReady() {
+	s.update(func(status *SignalRuntimeStatus) {
 		status.Ready = true
 		status.DestinationVerified = true
 		status.LastError = ""
 	})
 }
 
-func (r *StatusRegistry) markStopped(signal string) {
-	r.update(signal, func(status *SignalRuntimeStatus) {
+func (s *mutableSignalStatus) markStopped() {
+	s.update(func(status *SignalRuntimeStatus) {
 		status.Ready = false
 	})
 }
 
-func (r *StatusRegistry) recordProbeSuccess(signal string, probeIDs []string) {
+func (s *mutableSignalStatus) recordProbeSuccess(probeIDs []string, at time.Time) {
 	if len(probeIDs) == 0 {
 		return
 	}
-	r.update(signal, func(status *SignalRuntimeStatus) {
+	s.update(func(status *SignalRuntimeStatus) {
 		status.LastProbeIDs = append(status.LastProbeIDs[:0], probeIDs...)
-		status.LastProbeSuccess = r.now()
+		status.LastProbeSuccess = at
 	})
 }
 
-func (r *StatusRegistry) recordWrite(signal string, records int, started time.Time, err error, permanent bool) {
-	if r == nil {
-		return
-	}
-	finished := r.now()
-	r.update(signal, func(status *SignalRuntimeStatus) {
+func (s *mutableSignalStatus) recordWrite(records int, started, finished time.Time, err error, permanent bool) {
+	s.update(func(status *SignalRuntimeStatus) {
 		status.LastWriteAttempt = finished
 		status.LastWriteDuration = finished.Sub(started)
 		if err == nil {
@@ -150,38 +198,104 @@ func (r *StatusRegistry) recordWrite(signal string, records int, started time.Ti
 	})
 }
 
-func (r *StatusRegistry) recordRetryExhausted(signal string, records int) {
-	if r == nil || records <= 0 {
+func (s *mutableSignalStatus) recordAmbiguous(records int, started, finished time.Time, err error) {
+	s.recordWrite(records, started, finished, err, false)
+	s.update(func(status *SignalRuntimeStatus) { status.AmbiguousRecords += uint64(records) })
+}
+
+func (s *mutableSignalStatus) recordRetryExhausted(records int) {
+	if records <= 0 {
 		return
 	}
-	r.update(signal, func(status *SignalRuntimeStatus) {
+	s.update(func(status *SignalRuntimeStatus) {
 		status.RetryExhaustedRecords += uint64(records)
 	})
 }
 
-func (r *StatusRegistry) update(signal string, apply func(*SignalRuntimeStatus)) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	status := r.signals[signal]
-	status.Signal = signal
-	apply(&status)
-	r.signals[signal] = status
-	r.mu.Unlock()
+func (s *mutableSignalStatus) update(apply func(*SignalRuntimeStatus)) {
+	s.mu.Lock()
+	apply(&s.SignalRuntimeStatus)
+	s.mu.Unlock()
 }
 
-func (r *StatusRegistry) Snapshot() StatusSnapshot {
-	snapshot := StatusSnapshot{Signals: make(map[string]SignalRuntimeStatus, 3)}
-	if r == nil {
-		return snapshot
+func mergeSignalStatuses(entries []SignalRuntimeStatus) SignalRuntimeStatus {
+	if len(entries) == 1 {
+		return entries[0]
 	}
-	r.mu.RLock()
-	for signal, status := range r.signals {
-		status.LastProbeIDs = slices.Clone(status.LastProbeIDs)
-		status.InvalidItemsByReason = maps.Clone(status.InvalidItemsByReason)
-		snapshot.Signals[signal] = status
+	merged := SignalRuntimeStatus{Signal: entries[0].Signal, Ready: true, DestinationVerified: true}
+	first := entries[0]
+	sameTable := true
+	queueUnit := ""
+	queueSeen := false
+	queueUnitsAgree := true
+	var latestAttempt, latestProbe, activeError *SignalRuntimeStatus
+	for i := range entries {
+		entry := &entries[i]
+		if entry.Table != first.Table {
+			sameTable = false
+		}
+		if entry.QueueEnabled {
+			if !queueSeen {
+				queueUnit = entry.QueueUnit
+				queueSeen = true
+			} else if entry.QueueUnit != queueUnit {
+				queueUnitsAgree = false
+			}
+			merged.QueueEnabled = true
+			merged.QueueCapacity += entry.QueueCapacity
+		}
+		merged.Ready = merged.Ready && entry.Ready
+		merged.DestinationVerified = merged.DestinationVerified && entry.DestinationVerified
+		merged.ConfirmedWrittenRecords += entry.ConfirmedWrittenRecords
+		merged.AmbiguousRecords += entry.AmbiguousRecords
+		merged.AmbiguousReplayAttempts += entry.AmbiguousReplayAttempts
+		merged.AmbiguousReplayedRecords += entry.AmbiguousReplayedRecords
+		merged.PermanentFailedRecords += entry.PermanentFailedRecords
+		merged.RetryExhaustedRecords += entry.RetryExhaustedRecords
+		merged.EnqueueFailedRecords += entry.EnqueueFailedRecords
+		if entry.LastWriteSuccess.After(merged.LastWriteSuccess) {
+			merged.LastWriteSuccess = entry.LastWriteSuccess
+		}
+		if latestAttempt == nil || entry.LastWriteAttempt.After(latestAttempt.LastWriteAttempt) {
+			latestAttempt = entry
+		}
+		if entry.LastWriteFailure.After(merged.LastWriteFailure) {
+			merged.LastWriteFailure = entry.LastWriteFailure
+		}
+		if entry.LastError != "" && (activeError == nil || entry.LastWriteFailure.After(activeError.LastWriteFailure)) {
+			activeError = entry
+		}
+		if latestProbe == nil || entry.LastProbeSuccess.After(latestProbe.LastProbeSuccess) {
+			latestProbe = entry
+		}
+		if entry.InvalidItemsByReason != nil {
+			if merged.InvalidItemsByReason == nil {
+				merged.InvalidItemsByReason = make(map[string]uint64, len(entry.InvalidItemsByReason))
+			}
+			for reason, count := range entry.InvalidItemsByReason {
+				merged.InvalidItemsByReason[reason] += count
+			}
+		}
 	}
-	r.mu.RUnlock()
-	return snapshot
+	if sameTable {
+		merged.Table = first.Table
+	}
+	if queueSeen && queueUnitsAgree {
+		merged.QueueUnit = queueUnit
+	} else if queueSeen {
+		merged.QueueCapacity = 0
+		merged.QueueUnit = ""
+	}
+	if latestAttempt != nil {
+		merged.LastWriteAttempt = latestAttempt.LastWriteAttempt
+		merged.LastWriteDuration = latestAttempt.LastWriteDuration
+	}
+	if activeError != nil {
+		merged.LastError = activeError.LastError
+	}
+	if latestProbe != nil {
+		merged.LastProbeSuccess = latestProbe.LastProbeSuccess
+		merged.LastProbeIDs = latestProbe.LastProbeIDs
+	}
+	return merged
 }

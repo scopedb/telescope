@@ -99,7 +99,8 @@ func (r *deliveryRequest) send(ctx context.Context) error {
 		}
 		if err != nil {
 			r.err = consumererror.NewPermanent(err)
-			r.exporter.statuses.recordWrite(r.exporter.signal, r.ItemsCount(), time.Now(), r.err, true)
+			now := time.Now().UTC()
+			r.exporter.status.recordWrite(r.ItemsCount(), now, now, r.err, true)
 			return r.err
 		}
 	}
@@ -127,10 +128,11 @@ func (r *deliveryRequest) finish() {
 		}
 		if r.delivery != nil && r.delivery.pending != nil && r.delivery.pending.ambiguous {
 			pending := r.delivery.pending
-			r.exporter.recordAmbiguous(len(pending.indexes), time.Now(), pending.err)
+			now := time.Now().UTC()
+			r.exporter.recordAmbiguous(len(pending.indexes), now, now, pending.err)
 			remaining -= len(pending.indexes)
 		}
-		r.exporter.statuses.recordRetryExhausted(r.exporter.signal, remaining)
+		r.exporter.status.recordRetryExhausted(remaining)
 	})
 }
 
@@ -224,7 +226,7 @@ func consumeWithDelivery(ctx context.Context, exp *dbExporter, consume func(cont
 	var request *deliveryRequest
 	err := consume(context.WithValue(ctx, deliveryContextKey{}, &request))
 	if exp.queueEnabled && err != nil && request != nil {
-		exp.statuses.update(exp.signal, func(s *SignalRuntimeStatus) { s.EnqueueFailedRecords += uint64(request.ItemsCount()) })
+		exp.status.update(func(s *SignalRuntimeStatus) { s.EnqueueFailedRecords += uint64(request.ItemsCount()) })
 	}
 	if !exp.queueEnabled && request != nil {
 		request.finish()

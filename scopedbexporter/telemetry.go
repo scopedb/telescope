@@ -59,9 +59,9 @@ func (e *dbExporter) registerDeliveryMetrics() error {
 	instruments = append(instruments, lastSuccess, verified)
 	// Keep final drain counters collectable until the provider shuts down after
 	// the pipelines. Retain observation state, not the exporter's queue or client.
-	statuses, signal, exporterID := e.statuses, e.signal, e.exporterID
+	status, signal, exporterID := e.status, e.signal, e.exporterID
 	_, err = e.meter.RegisterCallback(func(_ context.Context, observer metric.Observer) error {
-		s := statuses.Snapshot().Signals[signal]
+		s := status.snapshot()
 		attributes := metric.WithAttributes(attribute.String("signal", signal), attribute.String("table", s.Table), attribute.String("exporter", exporterID))
 		observer.ObserveInt64(counters[0].instrument, int64(s.ConfirmedWrittenRecords), attributes)
 		observer.ObserveInt64(counters[1].instrument, int64(s.AmbiguousRecords), attributes)
