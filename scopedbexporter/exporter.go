@@ -50,12 +50,7 @@ func newDBExporter(cfg *Config, set exporter.Settings, signal string, statuses *
 		return nil, err
 	}
 	exporterID := set.ID.String()
-	var status *mutableSignalStatus
-	if statuses == nil {
-		status = newMutableSignalStatus(signal)
-	} else {
-		status = statuses.forExporter(exporterID, signal)
-	}
+	status := statuses.forExporter(exporterID, signal)
 	status.configure(cfg)
 
 	exp := &dbExporter{
