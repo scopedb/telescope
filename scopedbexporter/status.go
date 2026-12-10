@@ -26,7 +26,6 @@ import (
 
 type StatusRegistry struct {
 	mu       sync.RWMutex
-	now      func() time.Time
 	statuses map[exporterSignalKey]*mutableSignalStatus
 }
 
@@ -37,10 +36,9 @@ type exporterSignalKey struct {
 
 // mutableSignalStatus is the live, locked counterpart of SignalRuntimeStatus:
 // exporters mutate the embedded value in place, while Snapshot exposes copies
-// of it without the lock or clock.
+// of it without the lock.
 type mutableSignalStatus struct {
-	mu  sync.RWMutex
-	now func() time.Time
+	mu sync.RWMutex
 	SignalRuntimeStatus
 }
 
@@ -75,14 +73,12 @@ type SignalRuntimeStatus struct {
 
 func NewStatusRegistry() *StatusRegistry {
 	return &StatusRegistry{
-		now:      func() time.Time { return time.Now().UTC() },
 		statuses: make(map[exporterSignalKey]*mutableSignalStatus),
 	}
 }
 
-func newMutableSignalStatus(signal string, now func() time.Time) *mutableSignalStatus {
+func newMutableSignalStatus(signal string) *mutableSignalStatus {
 	return &mutableSignalStatus{
-		now:                 now,
 		SignalRuntimeStatus: SignalRuntimeStatus{Signal: signal},
 	}
 }
@@ -94,7 +90,7 @@ func (r *StatusRegistry) forExporter(exporterID, signal string) *mutableSignalSt
 	if status, ok := r.statuses[key]; ok {
 		return status
 	}
-	status := newMutableSignalStatus(signal, r.now)
+	status := newMutableSignalStatus(signal)
 	r.statuses[key] = status
 	return status
 }
@@ -168,18 +164,17 @@ func (s *mutableSignalStatus) markStopped() {
 	})
 }
 
-func (s *mutableSignalStatus) recordProbeSuccess(probeIDs []string) {
+func (s *mutableSignalStatus) recordProbeSuccess(probeIDs []string, at time.Time) {
 	if len(probeIDs) == 0 {
 		return
 	}
 	s.update(func(status *SignalRuntimeStatus) {
 		status.LastProbeIDs = append(status.LastProbeIDs[:0], probeIDs...)
-		status.LastProbeSuccess = s.now()
+		status.LastProbeSuccess = at
 	})
 }
 
-func (s *mutableSignalStatus) recordWrite(records int, started time.Time, err error, permanent bool) {
-	finished := s.now()
+func (s *mutableSignalStatus) recordWrite(records int, started, finished time.Time, err error, permanent bool) {
 	s.update(func(status *SignalRuntimeStatus) {
 		status.LastWriteAttempt = finished
 		status.LastWriteDuration = finished.Sub(started)
@@ -206,8 +201,8 @@ func (s *mutableSignalStatus) recordWrite(records int, started time.Time, err er
 	})
 }
 
-func (s *mutableSignalStatus) recordAmbiguous(records int, started time.Time, err error) {
-	s.recordWrite(records, started, err, false)
+func (s *mutableSignalStatus) recordAmbiguous(records int, started, finished time.Time, err error) {
+	s.recordWrite(records, started, finished, err, false)
 	s.update(func(status *SignalRuntimeStatus) { status.AmbiguousRecords += uint64(records) })
 }
 

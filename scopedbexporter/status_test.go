@@ -30,14 +30,13 @@ import (
 func TestStatusRegistryTracksLifecycleAndWrites(t *testing.T) {
 	registry := NewStatusRegistry()
 	now := time.Date(2026, 8, 26, 10, 0, 0, 0, time.UTC)
-	registry.now = func() time.Time { return now }
 	logsStatus := registry.forExporter("scopedb", signalLogs)
 	cfg := validTestConfig()
 
 	logsStatus.configure(cfg)
 	logsStatus.markReady()
-	logsStatus.recordWrite(2, now.Add(-25*time.Millisecond), nil, false)
-	logsStatus.recordProbeSuccess([]string{"probe-1", "probe-2"})
+	logsStatus.recordWrite(2, now.Add(-25*time.Millisecond), now, nil, false)
+	logsStatus.recordProbeSuccess([]string{"probe-1", "probe-2"}, now)
 
 	status := registry.Snapshot().Signals[signalLogs]
 	assert.True(t, status.Ready)
@@ -53,7 +52,7 @@ func TestStatusRegistryTracksLifecycleAndWrites(t *testing.T) {
 	assert.Equal(t, now, status.LastProbeSuccess)
 
 	now = now.Add(time.Second)
-	logsStatus.recordWrite(3, now.Add(-10*time.Millisecond), &mappingError{
+	logsStatus.recordWrite(3, now.Add(-10*time.Millisecond), now, &mappingError{
 		reason: mappingReasonUnsupportedMetricType,
 		err:    errors.New("invalid payload"),
 	}, true)
@@ -72,7 +71,7 @@ func TestStatusRegistrySnapshotIsIndependent(t *testing.T) {
 	tracesStatus := registry.forExporter("scopedb", signalTraces)
 	cfg := validTestConfig()
 	tracesStatus.configure(cfg)
-	tracesStatus.recordProbeSuccess([]string{"probe-1"})
+	tracesStatus.recordProbeSuccess([]string{"probe-1"}, time.Now())
 
 	snapshot := registry.Snapshot()
 	status := snapshot.Signals[signalTraces]
@@ -92,8 +91,8 @@ func TestStatusRegistryReconfigurePreservesRuntimeState(t *testing.T) {
 	cfg := validTestConfig()
 	logsStatus.configure(cfg)
 	logsStatus.markReady()
-	logsStatus.recordWrite(3, time.Now(), nil, false)
-	logsStatus.recordProbeSuccess([]string{"probe-1"})
+	logsStatus.recordWrite(3, time.Now(), time.Now(), nil, false)
+	logsStatus.recordProbeSuccess([]string{"probe-1"}, time.Now())
 
 	cfg.Tables.Logs = "replacement.logs"
 	cfg.SendingQueue = configoptional.None[exporterhelper.QueueBatchConfig]()
@@ -112,7 +111,6 @@ func TestStatusRegistryReconfigurePreservesRuntimeState(t *testing.T) {
 func TestStatusRegistryIsolatesExportersAndMergesSnapshot(t *testing.T) {
 	registry := NewStatusRegistry()
 	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
-	registry.now = func() time.Time { return now }
 
 	cfgA := validTestConfig()
 	cfgA.Tables.Metrics = "a.metrics"
@@ -127,8 +125,8 @@ func TestStatusRegistryIsolatesExportersAndMergesSnapshot(t *testing.T) {
 	assert.NotSame(t, statusAMetrics, statusALogs)
 	statusAMetrics.configure(cfgA)
 	statusBMetrics.configure(cfgB)
-	statusAMetrics.recordWrite(5, now, nil, false)
-	statusBMetrics.recordWrite(7, now, nil, false)
+	statusAMetrics.recordWrite(5, now, now, nil, false)
+	statusBMetrics.recordWrite(7, now, now, nil, false)
 
 	assert.Equal(t, "a.metrics", statusAMetrics.snapshot().Table)
 	assert.Equal(t, uint64(5), statusAMetrics.snapshot().ConfirmedWrittenRecords)
@@ -141,8 +139,8 @@ func TestStatusRegistryIsolatesExportersAndMergesSnapshot(t *testing.T) {
 
 	statusALogs.configure(cfgA)
 	statusBLogs.configure(cfgB)
-	statusALogs.recordWrite(2, now, nil, false)
-	statusBLogs.recordWrite(3, now, nil, false)
+	statusALogs.recordWrite(2, now, now, nil, false)
+	statusBLogs.recordWrite(3, now, now, nil, false)
 	mergedLogs := registry.Snapshot().Signals[signalLogs]
 	assert.Equal(t, "test.logs", mergedLogs.Table)
 	assert.Equal(t, uint64(5), mergedLogs.ConfirmedWrittenRecords)

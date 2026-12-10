@@ -269,7 +269,7 @@ func TestDefaultFactoryIsolatesNamedExporters(t *testing.T) {
 	first := create(factory, "first")
 	second := create(factory, "second")
 	third := create(NewFactory(), "third")
-	first.exp.status.recordWrite(3, time.Now(), nil, false)
+	first.exp.status.recordWrite(3, time.Now(), time.Now(), nil, false)
 	for _, entry := range []struct {
 		exp     *capturingLogsExporter
 		table   string
