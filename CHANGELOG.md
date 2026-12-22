@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+## v0.5.0 (2026-12-22)
+
 ### Breaking changes
 
 * `NewFactoryWithRegistries` now panics if either registry is nil instead of keeping status private per exporter instance and disabling capture. `NewFactory` now creates fresh status and capture registries for the factory; custom distributions that passed nil registries should pass `NewStatusRegistry()` and `NewCaptureRegistry()` or switch to `NewFactory()`.
