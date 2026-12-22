@@ -129,7 +129,8 @@ func runTelescopeCommand(parent context.Context, args []string, stderr io.Writer
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), ingestion.ShutdownTimeout)
 	defer shutdownCancel()
-	otelCollector.Shutdown()
+	// Collector.Shutdown blocks until Run finishes draining, which can outlast shutdown_timeout.
+	go otelCollector.Shutdown()
 	if err := httpServer.Shutdown(shutdownCtx); err != nil && runErr == nil {
 		runErr = fmt.Errorf("shutdown http: %w", err)
 	}

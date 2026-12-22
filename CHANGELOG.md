@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 
 * `NewFactoryWithRegistries` now panics if either registry is nil instead of keeping status private per exporter instance and disabling capture. `NewFactory` now creates fresh status and capture registries for the factory; custom distributions that passed nil registries should pass `NewStatusRegistry()` and `NewCaptureRegistry()` or switch to `NewFactory()`.
 
+### Improvements
+
+* Custom Go builds now require Go 1.27.5 or later. Update the OpenTelemetry Collector modules to v0.165.0 (stable modules v1.71.0) and `golang.org/x/net` to v0.64.0 to clear the vulnerabilities reported by `govulncheck` (GO-2026-7037, GO-2026-7038, GO-2026-7039, GO-2026-7044, GO-2026-7049, GO-2026-7051, GO-2026-7052, GO-2026-7058).
+
 ## v0.4.1 (2026-12-10)
 
 ### Bug fixes
