@@ -113,10 +113,12 @@ func testPersistentQueueRecoversAfterCollectorRestart(t *testing.T, signal strin
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
 			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
-				"code":      "too_many_requests",
-				"message":   "test capacity limit",
-				"details":   map[string]any{"status": "rejected"},
-				"retryable": true,
+				"error": map[string]any{
+					"code":      "too_many_requests",
+					"message":   "test capacity limit",
+					"details":   map[string]any{"status": "rejected"},
+					"retryable": true,
+				},
 			}))
 			return
 		}

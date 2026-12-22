@@ -112,7 +112,7 @@ func runQueryCommand(
 			}
 			return fmt.Errorf("%w; ScopeDB status is %s", waitErr, outcome.Status)
 		}
-		return queryExecutionError(handle.ID().String(), err)
+		return queryExecutionError(handle.ID(), err)
 	}
 	if err := writeQueryResult(stdout, result, outputFormat); err != nil {
 		return fmt.Errorf("write ScopeQL result: %w", err)

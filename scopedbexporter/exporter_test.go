@@ -23,6 +23,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -330,6 +331,59 @@ func TestExporterIsolatesUnencodableRecords(t *testing.T) {
 	s := statuses.Snapshot().Signals[signalLogs]
 	require.Equal(t, uint64(2), s.ConfirmedWrittenRecords)
 	require.Equal(t, uint64(1), s.InvalidItemsByReason[mappingReasonEncodingFailed])
+}
+
+func TestExporterEncodesLargeFloatRowsWithExplicitFloatTokens(t *testing.T) {
+	var body []byte
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		body, err = decodeSDKRequestBody(r)
+		require.NoError(t, err)
+		writeAppendCommitted(t, w, 1)
+	}))
+	t.Cleanup(backend.Close)
+
+	cfg := testExporterConfig(backend.URL)
+	cfg.Mappings.Logs = MappingConfig{
+		"body":     {Source: "log.body"},
+		"second":   {Source: `log.attributes["second"]`},
+		"negative": {Source: `log.attributes["negative"]`},
+		"ordinary": {Source: `log.attributes["ordinary"]`},
+		"payload":  {Source: `log.attributes["payload"]`},
+	}
+	exp, statuses := startTestLogsExporter(t, cfg)
+	logs := plog.NewLogs()
+	record := logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+	record.Body().SetDouble(18022417839848888)
+	record.Attributes().PutDouble("second", 18022202128902568)
+	record.Attributes().PutDouble("negative", -18022202128902568)
+	record.Attributes().PutInt("ordinary", 42)
+	payload := record.Attributes().PutEmptyMap("payload")
+	payload.PutDouble("nested", 18022202128902568)
+	items := payload.PutEmptySlice("items")
+	items.AppendEmpty().SetDouble(-18022202128902568)
+	items.AppendEmpty().SetInt(42)
+
+	require.NoError(t, exp.ConsumeLogs(t.Context(), logs))
+	backend.Close()
+	require.Equal(t,
+		"{\"body\":18022417839848888.0,\"negative\":-18022202128902568.0,\"ordinary\":42,\"payload\":{\"items\":[-18022202128902568.0,42],\"nested\":18022202128902568.0},\"second\":18022202128902568.0}\n",
+		string(body),
+	)
+	require.Equal(t, uint64(1), statuses.Snapshot().Signals[signalLogs].ConfirmedWrittenRecords)
+}
+
+func TestExporterReportsSDKRowTooLarge(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("oversized row must not be dispatched")
+	}))
+	t.Cleanup(backend.Close)
+
+	cfg := testExporterConfig(backend.URL)
+	cfg.Mappings.Logs = MappingConfig{"body": {Source: "log.body"}}
+	exp, statuses := startTestLogsExporter(t, cfg)
+	require.NoError(t, exp.ConsumeLogs(t.Context(), testLogs(strings.Repeat("x", maxAppendRequestBytes+1))))
+	require.Equal(t, uint64(1), statuses.Snapshot().Signals[signalLogs].InvalidItemsByReason[mappingReasonRowTooLarge])
 }
 
 func TestNamedMetricsExportersReportIsolatedDeliveryMetrics(t *testing.T) {

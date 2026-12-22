@@ -98,8 +98,8 @@ func TestUnconfirmedAppendsAreTerminalByDefault(t *testing.T) {
 
 func TestCollectorRespectsRetryAfter(t *testing.T) {
 	for name, responseBody := range map[string]string{
-		"structured": `{"code":"too_many_requests","message":"busy","retryable":true,"details":{"status":"rejected"}}`,
-		"modern":     `{"error":{"code":"too_many_requests","message":"busy"}}`,
+		"modern":              `{"error":{"code":"too_many_requests","message":"busy"}}`,
+		"modern with details": `{"error":{"code":"too_many_requests","message":"busy","details":{"scope":"append"}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 
@@ -320,8 +320,7 @@ func TestPartialDeliveryFinalOutcomes(t *testing.T) {
 
 func TestPermanentFailureSettlesWholeBatchAndContinues(t *testing.T) {
 	for name, body := range map[string]string{
-		"current API":            `{"error":{"code":"bad_request","message":"invalid batch"}}`,
-		"legacy row diagnostics": `{"code":"invalid_request","message":"invalid batch","details":{"status":"rejected","row_errors":[{"row_index":1,"message":"invalid row"}]}}`,
+		"current API": `{"error":{"code":"bad_request","message":"invalid batch"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			var batches []string

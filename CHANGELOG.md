@@ -7,6 +7,11 @@ All notable changes to this project will be documented in this file.
 ### Breaking changes
 
 * `NewFactoryWithRegistries` now panics if either registry is nil instead of keeping status private per exporter instance and disabling capture. `NewFactory` now creates fresh status and capture registries for the factory; custom distributions that passed nil registries should pass `NewStatusRegistry()` and `NewCaptureRegistry()` or switch to `NewFactory()`.
+* Upgrade the ScopeDB Go SDK from v0.8.0 to v0.12.0. Append error classification now requires the modern `{"error":{"code","message"}}` response envelope; legacy unwrapped or malformed error responses are treated as ambiguous instead of confirmed rejections. Statement IDs in query errors are opaque strings.
+
+### Bug fixes
+
+* Encode pre-built NDJSON rows with the SDK's `MarshalAppendRow` so finite floating-point values above `2^54` and below `1e21`, including values inside nested objects and arrays, emit explicit float tokens such as `18022417839848888.0`. This prevents ScopeDB from rejecting the whole batch as inexact integers.
 
 ### Improvements
 
