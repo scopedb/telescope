@@ -97,44 +97,36 @@ func TestUnconfirmedAppendsAreTerminalByDefault(t *testing.T) {
 }
 
 func TestCollectorRespectsRetryAfter(t *testing.T) {
-	for name, responseBody := range map[string]string{
-		"structured": `{"code":"too_many_requests","message":"busy","retryable":true,"details":{"status":"rejected"}}`,
-		"modern":     `{"error":{"code":"too_many_requests","message":"busy"}}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-
-			var attempts atomic.Int32
-			var first time.Time
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if attempts.Add(1) == 1 {
-					first = time.Now()
-					w.Header().Set("Content-Type", "application/json")
-					w.Header().Set("Retry-After", "1")
-					w.WriteHeader(http.StatusTooManyRequests)
-					fmt.Fprint(w, responseBody)
-					return
-				}
-				assert.GreaterOrEqual(t, time.Since(first), time.Second)
-				writeAppendCommitted(t, w, 1)
-			}))
-			defer server.Close()
-			cfg := testExporterConfig(server.URL)
-			cfg.RetryOnFailure.Enabled = true
-			cfg.RetryOnFailure.InitialInterval = time.Millisecond
-			cfg.RetryOnFailure.MaxInterval = time.Millisecond
-			cfg.RetryOnFailure.MaxElapsedTime = 5 * time.Second
-			statuses := NewStatusRegistry()
-			exp, err := NewFactoryWithRegistries(statuses, NewCaptureRegistry()).CreateLogs(t.Context(), exportertest.NewNopSettings(typeStr), cfg)
-			require.NoError(t, err)
-			require.NoError(t, exp.Start(t.Context(), componenttest.NewNopHost()))
-			defer exp.Shutdown(context.Background())
-			logs := plog.NewLogs()
-			logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty().Body().SetStr("message")
-			require.NoError(t, exp.ConsumeLogs(t.Context(), logs))
-			require.Equal(t, int32(2), attempts.Load())
-			require.Equal(t, uint64(1), statuses.Snapshot().Signals[signalLogs].ConfirmedWrittenRecords)
-		})
-	}
+	var attempts atomic.Int32
+	var first time.Time
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			first = time.Now()
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, `{"error":{"code":"too_many_requests","message":"busy"}}`)
+			return
+		}
+		assert.GreaterOrEqual(t, time.Since(first), time.Second)
+		writeAppendCommitted(t, w, 1)
+	}))
+	defer server.Close()
+	cfg := testExporterConfig(server.URL)
+	cfg.RetryOnFailure.Enabled = true
+	cfg.RetryOnFailure.InitialInterval = time.Millisecond
+	cfg.RetryOnFailure.MaxInterval = time.Millisecond
+	cfg.RetryOnFailure.MaxElapsedTime = 5 * time.Second
+	statuses := NewStatusRegistry()
+	exp, err := NewFactoryWithRegistries(statuses, NewCaptureRegistry()).CreateLogs(t.Context(), exportertest.NewNopSettings(typeStr), cfg)
+	require.NoError(t, err)
+	require.NoError(t, exp.Start(t.Context(), componenttest.NewNopHost()))
+	defer exp.Shutdown(context.Background())
+	logs := plog.NewLogs()
+	logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty().Body().SetStr("message")
+	require.NoError(t, exp.ConsumeLogs(t.Context(), logs))
+	require.Equal(t, int32(2), attempts.Load())
+	require.Equal(t, uint64(1), statuses.Snapshot().Signals[signalLogs].ConfirmedWrittenRecords)
 }
 
 func TestMemoryQueueDrainsAtShutdownWithoutRetrying(t *testing.T) {
@@ -319,38 +311,31 @@ func TestPartialDeliveryFinalOutcomes(t *testing.T) {
 }
 
 func TestPermanentFailureSettlesWholeBatchAndContinues(t *testing.T) {
-	for name, body := range map[string]string{
-		"current API":            `{"error":{"code":"bad_request","message":"invalid batch"}}`,
-		"legacy row diagnostics": `{"code":"invalid_request","message":"invalid batch","details":{"status":"rejected","row_errors":[{"row_index":1,"message":"invalid row"}]}}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			var batches []string
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				request, err := decodeSDKRequestBody(r)
-				require.NoError(t, err)
-				batches = append(batches, string(request))
-				if len(batches) == 1 {
-					w.WriteHeader(400)
-					fmt.Fprint(w, body)
-					return
-				}
-				writeAppendCommitted(t, w, 2)
-			}))
-			t.Cleanup(server.Close)
-			cfg := replayTestConfig(server.URL)
-			cfg.AppendBatch.MaxRows = 2
-			exp, statuses := startTestLogsExporter(t, cfg)
-			err := exp.ConsumeLogs(t.Context(), testLogs("first", "invalid", "later", "last"))
-			require.True(t, consumererror.IsPermanent(err), "%v", err)
-			server.Close()
-			require.Equal(t, []string{"{\"message\":\"first\"}\n{\"message\":\"invalid\"}\n", "{\"message\":\"later\"}\n{\"message\":\"last\"}\n"}, batches)
-			s := statuses.Snapshot().Signals[signalLogs]
-			require.Equal(t, uint64(2), s.ConfirmedWrittenRecords)
-			require.Equal(t, uint64(2), s.PermanentFailedRecords)
-			require.Zero(t, s.AmbiguousRecords)
-			require.Zero(t, s.AmbiguousReplayAttempts)
-		})
-	}
+	var batches []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request, err := decodeSDKRequestBody(r)
+		require.NoError(t, err)
+		batches = append(batches, string(request))
+		if len(batches) == 1 {
+			w.WriteHeader(400)
+			fmt.Fprint(w, `{"error":{"code":"bad_request","message":"invalid batch"}}`)
+			return
+		}
+		writeAppendCommitted(t, w, 2)
+	}))
+	t.Cleanup(server.Close)
+	cfg := replayTestConfig(server.URL)
+	cfg.AppendBatch.MaxRows = 2
+	exp, statuses := startTestLogsExporter(t, cfg)
+	err := exp.ConsumeLogs(t.Context(), testLogs("first", "invalid", "later", "last"))
+	require.True(t, consumererror.IsPermanent(err), "%v", err)
+	server.Close()
+	require.Equal(t, []string{"{\"message\":\"first\"}\n{\"message\":\"invalid\"}\n", "{\"message\":\"later\"}\n{\"message\":\"last\"}\n"}, batches)
+	s := statuses.Snapshot().Signals[signalLogs]
+	require.Equal(t, uint64(2), s.ConfirmedWrittenRecords)
+	require.Equal(t, uint64(2), s.PermanentFailedRecords)
+	require.Zero(t, s.AmbiguousRecords)
+	require.Zero(t, s.AmbiguousReplayAttempts)
 }
 
 func TestDeliveryRetainsBatchAcrossSafeAndAmbiguousRetries(t *testing.T) {

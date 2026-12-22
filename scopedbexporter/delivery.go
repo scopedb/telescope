@@ -18,7 +18,6 @@ package scopedbexporter
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -93,9 +92,13 @@ func (d *appendDelivery) prepare(result *deliveryResult) {
 		row, err := d.plan.project(d.payload.Records[index])
 		var line []byte
 		if err == nil {
-			line, err = json.Marshal(row)
+			line, err = scopedb.MarshalAppendRow(row)
 			if err != nil {
-				err = &mappingError{reason: mappingReasonEncodingFailed, err: fmt.Errorf("marshal mapped row %d: %w", index, err)}
+				reason := mappingReasonEncodingFailed
+				if errors.Is(err, scopedb.ErrAppendRowTooLarge) {
+					reason = mappingReasonRowTooLarge
+				}
+				err = &mappingError{reason: reason, err: fmt.Errorf("marshal mapped row %d: %w", index, err)}
 			}
 		}
 		if err == nil && len(line)+1 > d.maxBytes {

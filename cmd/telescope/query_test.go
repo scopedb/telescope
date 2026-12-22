@@ -46,12 +46,13 @@ func TestRunQueryCommandWritesTypedJSON(t *testing.T) {
 		body := decodeQueryRequestBody(t, r)
 		var request struct {
 			Statement  string  `json:"statement"`
+			Format     string  `json:"format"`
 			MaxElapsed float64 `json:"timeout_seconds"`
 		}
 		require.NoError(t, json.Unmarshal(body, &request))
 		require.Equal(t, "FROM scopedb.otel.traces LIMIT 1", request.Statement)
+		require.Equal(t, "json", request.Format)
 		require.Equal(t, float64(2), request.MaxElapsed)
-		require.Equal(t, "json", r.URL.Query().Get("format"))
 
 		writeQueryTestJSON(t, w, `{
 			"statement_id":"`+queryTestStatementID+`",
